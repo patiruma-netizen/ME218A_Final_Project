@@ -1,0 +1,656 @@
+/****************************************************************************
+ Module
+   HeatService.c
+
+ Description
+   Watches the heat knob (RV1 potentiometer on AN12) while the
+   patty is cooking, following Documentation/heat_state_diagram_v1.drawio.pdf
+   (transitions T00-T11):
+
+                    T00 enable
+     Idle ---------------------------> Temperature too low
+      ^                                  |  ^     T10 / T11 (direct,
+      | T07/T08/T09 disable              v  |     skip Goldilocks)
+      +------------------------- Goldilocks zone <-> Temperature too high
+
+   - Too low for LH_TIME_MS  -> strike, "Increase heat!" (T01, repeats)
+   - Too high for HH_TIME_MS -> strike, "Lower heat!"    (T06, repeats)
+   - Goldilocks zone         -> no timer running, no penalty
+
+   The general game service turns this on and off with
+   ES_HEAT_DETECTION_ENABLE (T03 of the game diagram) and
+   ES_HEAT_DETECTION_DISABLE (T10 of the game diagram, or inactivity reset).
+
+ How temperature changes are detected
+   There are no separate "temperature crossed a threshold" events. While
+   enabled, the service reads the knob every HEAT_SAMPLE_PERIOD_MS (on
+   HEAT_POTENTIOMETER_TIMER), sorts the reading into a zone (low /
+   Goldilocks / high), and compares it with the current state. Handling one
+   sample at a time gives the crossing policy from the diagram (page 3)
+   directly:
+     - transitions are decided from the state before the sample
+     - Too low + sample above high  -> T10 only (not T02 then T04)
+     - Too high + sample below low  -> T11 only (not T05 then T03)
+
+ Timers
+   HEAT_POTENTIOMETER_TIMER - knob sampling period
+   LOW_HEAT_TIMER  (LH)     - time allowed in "too low" before a strike
+   HIGH_HEAT_TIMER (HH)     - time allowed in "too high" before a strike
+   Timers go through StartHeatTimer / IsTimeoutFor (same stale-timeout
+   guard as GeneralGameService.c), because LH/HH are stopped and restarted
+   on threshold crossings and a timeout may already be queued.
+
+ Strikes and buzzer
+   The diagram's "Increment strike count" + "Buzzer sounds for 0.5 s" are
+   ONE action here: post ES_INCREMENT_STRIKE to the game service. The game
+   service's AddStrike() counts the strike and sounds the buzzer, so the
+   buzzer keeps a single owner. Do not drive the buzzer from this service.
+
+ ---------------------------------------------------------------------------
+ STILL TO DO (this module)
+ ---------------------------------------------------------------------------
+   - ReadHeatLevel(): check knob direction on hardware (HEAT_KNOB_REVERSED)
+   - HEAT_ZONE_HALF_WIDTH: zone width is TBD in the diagram (placeholder)
+   - GetDesiredSetpoint(): constant for now; add the setpoint profile here
+   - HEAT_HYSTERESIS: decide whether to use it (see ClassifyHeat)
+   - Temperature labels for the dials (count -> angle is fixed linear)
+
+ Dials (ServoService.c)
+   Every sample updates the Setpoint (Temperature_Zone) dial when the
+   desired setpoint changes, and the Current Temp dial when the knob has
+   moved CURRENT_TEMP_TOLERANCE counts. Both are forced on enable and
+   parked at 0 deg on disable.
+ ---------------------------------------------------------------------------
+****************************************************************************/
+/*----------------------------- Include Files -----------------------------*/
+// This module
+#include "HeatService.h"
+
+// Hardware
+#include <xc.h>
+
+// Event & Services Framework
+#include "ES_Configure.h"
+#include "ES_Framework.h"
+#include "dbprintf.h"
+#include "DebugLog.h"
+
+// Strikes are counted (and the buzzer sounded) by the game service
+#include "GeneralGameService.h"
+
+// Heat warnings are shown by the display controller
+#include "MessageService.h"
+
+// Setpoint and Current Temp dials
+#include "ServoService.h"
+
+// ADC library (heat knob). Not on the include path, so use a relative path
+// (same as HardwareInit.c)
+#include "../PIC32_AD_Lib/PIC32_AD_Lib.h"
+
+/*----------------------------- Module Defines ----------------------------*/
+// Framework timer tick is 1 ms (ES_Timer_RATE_1mS in main.c)
+#define LH_TIME_MS            5000 // diagram page 3
+#define HH_TIME_MS            5000 // diagram page 3
+#define HEAT_SAMPLE_PERIOD_MS   50 // TODO: tune; how often the knob is read
+
+// Heat knob ADC (AN12 / RB12, scanned by HardwareInit.c)
+#define ADC_MAX_COUNT         1023 // 10-bit converter
+#define ADC_MAX_SCAN_CHANNELS    8 // PIC32_AD_Lib limit (2 x 8-word buffers)
+#define HEAT_POT_RESULT_INDEX    0 // AN12 is the lowest (only) scanned ANx
+// 1 = knob reads backwards (turning toward "hot" lowers the reading)
+#define HEAT_KNOB_REVERSED       0
+// 0 = RV1 not connected yet: a floating AN12 reads random values, which
+// would give random heat strikes while cooking. ReadHeatLevel() then
+// returns the setpoint (always Goldilocks: no strikes, no warnings).
+#define HEAT_KNOB_WIRED          1
+
+// The knob is only sampled while heat detection is enabled (Cooking ..
+// Awaiting Veggies); nothing below happens outside that.
+
+// Turning the knob counts as user interaction (ES_HEAT_KNOB_MOVED to the
+// game, which restarts its inactivity timer) once it moves this many
+// counts from where it was at enable / the last post. 20 counts ~ 2% of
+// full scale, well above ADC noise, so an untouched knob never counts.
+#define KNOB_INTERACTION_DELTA  20
+
+// Knob trace for testing: 1 = print "POT <counts> <zone>" when heat
+// detection is enabled and whenever the knob then moves at least
+// POT_TRACE_DELTA counts. 0 = no trace.
+#define HEAT_KNOB_TRACE          1
+#define POT_TRACE_DELTA          8 // ~0.8% of full scale; filters ADC noise
+
+// Heat scale: everything (knob, setpoint, zone) is in knob counts 0-1023.
+// One scale maps onto the dials: count -> angle is linear, 0 -> 0 deg,
+// ADC_MAX_COUNT -> 180 deg (HeatLevelToAngle). A temperature label for
+// the dial faces can be chosen later without changing the code.
+//
+// Setpoint: GetDesiredSetpoint() is read on every sample so it can become
+// a profile later. For now it is constant: 512 counts = 90 deg.
+#define HEAT_SETPOINT_DEFAULT  512
+// Goldilocks zone = setpoint +/- this. TODO: tune (diagram says TBD).
+// 171 gives 341..683, i.e. the knob range split into thirds.
+#define HEAT_ZONE_HALF_WIDTH   171
+
+// Current Temp servo: only send a new angle when the knob has moved at
+// least this many counts since the last one sent (10 counts ~ 1.8 deg),
+// so ADC noise does not jitter the servo or flood ServoService's queue.
+#define CURRENT_TEMP_TOLERANCE  10
+
+// TODO: optional. ADC noise near a threshold can make the zone flip back
+// and forth (T02/T03 repeatedly), which restarts the LH/HH timer each time
+// and can hide a real penalty. A small band (e.g. 10-20 counts) that the
+// reading must clear before leaving the current zone prevents that.
+// 0 = no hysteresis (exactly the diagram).
+#define HEAT_HYSTERESIS        0
+
+// Stale-timeout guard, same idea as GeneralGameService.c. Must stay well
+// below the shortest timer here (HEAT_SAMPLE_PERIOD_MS).
+#define MIN_TIMEOUT_AGE_MS      10
+
+#define NUM_ES_TIMERS           16 // framework timers 0-15
+
+/*------------------------------ Module Types -----------------------------*/
+typedef enum
+{
+  HeatInitPState,
+  HeatIdle,
+  TempTooLow,
+  Goldilocks,
+  TempTooHigh
+} HeatState_t;
+
+// Zone that a single knob reading falls in
+typedef enum
+{
+  ZONE_LOW,
+  ZONE_GOLDILOCKS,
+  ZONE_HIGH
+} HeatZone_t;
+
+/*---------------------------- Module Functions ---------------------------*/
+static void SetHeatState(HeatState_t NewState);
+static uint16_t LevelChange(uint16_t A, uint16_t B);
+static void CheckKnobInteraction(uint16_t Level);
+static void TraceHeatLevel(uint16_t Level, bool Force);
+static void StopAllHeatTimers(void);
+static void AddHeatStrike(void);
+static void StartHeatTimer(uint8_t Num, uint16_t Duration);
+static bool IsTimeoutFor(ES_Event_t ThisEvent, uint8_t Num);
+
+// Skeletons (see TODOs)
+static uint16_t ReadHeatLevel(void);
+static HeatZone_t ClassifyHeat(uint16_t Reading);
+static void RequestHeatOverride(const char *pMessage);
+static void ClearHeatOverride(void);
+
+// Setpoint / Current Temp dials (ServoService)
+static uint16_t GetDesiredSetpoint(void);
+static void UpdateSetpoint(bool Force);
+static void UpdateCurrentTemp(uint16_t Level, bool Force);
+static void ParkHeatServos(void);
+static uint16_t HeatLevelToAngle(uint16_t Level);
+static void PostServoAngle(ES_EventType_t ServoEvent, uint16_t Angle);
+
+/*---------------------------- Module Variables ---------------------------*/
+// with the introduction of Gen2, we need a module level Priority variable
+static uint8_t MyPriority;
+static HeatState_t CurrentState = HeatInitPState;
+// ES_Timer_GetTime() value when each timer was last started
+static uint16_t TimerStartTime[NUM_ES_TIMERS];
+// Setpoint in use (knob counts); the zone is centred on it
+static uint16_t DesiredSetpoint = HEAT_SETPOINT_DEFAULT;
+// Knob reading last sent to the Current Temp servo
+static uint16_t LastReportedLevel = 0;
+// Knob reading at the last ES_HEAT_KNOB_MOVED (or at enable)
+static uint16_t LastInteractionLevel = 0;
+
+/*------------------------------ Module Code ------------------------------*/
+/****************************************************************************
+ Function
+     InitHeatService
+
+ Description
+     Saves away the priority, and posts the initial ES_INIT event
+****************************************************************************/
+bool InitHeatService(uint8_t Priority)
+{
+  ES_Event_t ThisEvent;
+
+  MyPriority = Priority;
+  CurrentState = HeatInitPState;
+
+  ThisEvent.EventType = ES_INIT;
+  if (PostHeatService(ThisEvent) == true)
+  {
+    return true;
+  }
+  else
+  {
+    return false;
+  }
+}
+
+/****************************************************************************
+ Function
+     PostHeatService
+****************************************************************************/
+bool PostHeatService(ES_Event_t ThisEvent)
+{
+  return ES_PostToService(MyPriority, ThisEvent);
+}
+
+/****************************************************************************
+ Function
+    RunHeatService
+
+ Description
+   Implements the heat state machine (T00-T11).
+****************************************************************************/
+ES_Event_t RunHeatService(ES_Event_t ThisEvent)
+{
+  ES_Event_t ReturnEvent;
+  ReturnEvent.EventType = ES_NO_EVENT; // assume no errors
+
+  // Drop stale timeouts (left in the queue from before a restart)
+  if ((ThisEvent.EventType == ES_TIMEOUT) &&
+      !IsTimeoutFor(ThisEvent, (uint8_t)ThisEvent.EventParam))
+  {
+    return ReturnEvent;
+  }
+
+  // Heat detection disabled: T07 / T08 / T09 are identical, so handle them
+  // once for every active state
+  if ((ThisEvent.EventType == ES_HEAT_DETECTION_DISABLE) &&
+      (CurrentState != HeatInitPState) && (CurrentState != HeatIdle))
+  {
+    StopAllHeatTimers();  // stop + reset LH and HH, stop sampling
+    ClearHeatOverride();  // display diagram D07: heat detection disabled
+    ParkHeatServos();     // both heat dials to 0 deg while disabled
+    SetHeatState(HeatIdle);
+    return ReturnEvent;
+  }
+
+  // While enabled (the sample timer only runs then), each sample timeout
+  // reads the knob once:
+  //   1. refresh the setpoint (moves the Setpoint dial if it changed)
+  //   2. move the Current Temp dial if the knob moved past the tolerance
+  //   3. tell the game if the player turned the knob (inactivity timer)
+  //   4. trace it to the UART (HEAT_KNOB_TRACE)
+  //   5. classify against the (new) setpoint; the zone drives the
+  //      threshold transitions (T02-T05, T10, T11) below
+  bool NewSample = IsTimeoutFor(ThisEvent, HEAT_POTENTIOMETER_TIMER) &&
+                   (CurrentState != HeatIdle) &&
+                   (CurrentState != HeatInitPState);
+  HeatZone_t Zone = ZONE_GOLDILOCKS;
+  if (NewSample)
+  {
+    StartHeatTimer(HEAT_POTENTIOMETER_TIMER, HEAT_SAMPLE_PERIOD_MS); // next sample
+    uint16_t Level = ReadHeatLevel();
+    UpdateSetpoint(false);
+    UpdateCurrentTemp(Level, false);
+    CheckKnobInteraction(Level);
+    TraceHeatLevel(Level, false);
+    Zone = ClassifyHeat(Level);
+  }
+
+  switch (CurrentState)
+  {
+    case HeatInitPState:
+    {
+      if (ThisEvent.EventType == ES_INIT)
+      {
+        StopAllHeatTimers();
+        // Dials start at 0 deg: ServoService parks every servo at init
+        SetHeatState(HeatIdle);
+      }
+    }
+    break;
+
+    case HeatIdle:
+    {
+      if (ThisEvent.EventType == ES_HEAT_DETECTION_ENABLE)   // T00
+      {
+        // "Initialize LH/HH timer": nothing to do, the durations are set
+        // each time a timer is started
+        StartHeatTimer(LOW_HEAT_TIMER, LH_TIME_MS);
+        StartHeatTimer(HEAT_POTENTIOMETER_TIMER, HEAT_SAMPLE_PERIOD_MS);
+        // Dials come alive now instead of waiting for the first sample
+        uint16_t Level = ReadHeatLevel();
+        UpdateSetpoint(true);
+        UpdateCurrentTemp(Level, true);
+        // Knob position at enable is the reference for "the player turned
+        // it" (no interaction event for where it already was), and the
+        // first POT line of this cooking phase
+        LastInteractionLevel = Level;
+        TraceHeatLevel(Level, true);
+        SetHeatState(TempTooLow);
+      }
+    }
+    break;
+
+    case TempTooLow:
+    {
+      if (IsTimeoutFor(ThisEvent, LOW_HEAT_TIMER))   // T01
+      {
+        AddHeatStrike();
+        StartHeatTimer(LOW_HEAT_TIMER, LH_TIME_MS); // reset + start
+        RequestHeatOverride("Increase heat!");
+      }
+      else if (NewSample && (Zone == ZONE_HIGH))   // T10 (wins over T02)
+      {
+        ES_Timer_StopTimer(LOW_HEAT_TIMER);
+        StartHeatTimer(HIGH_HEAT_TIMER, HH_TIME_MS);
+        ClearHeatOverride();
+        SetHeatState(TempTooHigh);
+      }
+      else if (NewSample && (Zone == ZONE_GOLDILOCKS))   // T02
+      {
+        ES_Timer_StopTimer(LOW_HEAT_TIMER);
+        ClearHeatOverride();
+        SetHeatState(Goldilocks);
+      }
+    }
+    break;
+
+    case Goldilocks:
+    {
+      if (NewSample && (Zone == ZONE_LOW))   // T03
+      {
+        StartHeatTimer(LOW_HEAT_TIMER, LH_TIME_MS);
+        SetHeatState(TempTooLow);
+      }
+      else if (NewSample && (Zone == ZONE_HIGH))   // T04
+      {
+        StartHeatTimer(HIGH_HEAT_TIMER, HH_TIME_MS);
+        SetHeatState(TempTooHigh);
+      }
+    }
+    break;
+
+    case TempTooHigh:
+    {
+      if (IsTimeoutFor(ThisEvent, HIGH_HEAT_TIMER))   // T06
+      {
+        AddHeatStrike();
+        StartHeatTimer(HIGH_HEAT_TIMER, HH_TIME_MS); // reset + start
+        RequestHeatOverride("Lower heat!");
+      }
+      else if (NewSample && (Zone == ZONE_LOW))   // T11 (wins over T05)
+      {
+        ES_Timer_StopTimer(HIGH_HEAT_TIMER);
+        StartHeatTimer(LOW_HEAT_TIMER, LH_TIME_MS);
+        ClearHeatOverride();
+        SetHeatState(TempTooLow);
+      }
+      else if (NewSample && (Zone == ZONE_GOLDILOCKS))   // T05
+      {
+        ES_Timer_StopTimer(HIGH_HEAT_TIMER);
+        ClearHeatOverride();
+        SetHeatState(Goldilocks);
+      }
+    }
+    break;
+
+    default:
+    {}
+    break;
+  }
+
+  return ReturnEvent;
+}
+
+/***************************************************************************
+ private functions
+ ***************************************************************************/
+
+// Every state change goes through here so it shows up in the UART trace
+static void SetHeatState(HeatState_t NewState)
+{
+  // Same order as HeatState_t
+  static const char *const StateName[] = {"init", "idle", "low", "ok", "high"};
+  if (NewState != CurrentState)
+  {
+    LOG("H %s\r\n", StateName[NewState]);
+  }
+  CurrentState = NewState;
+}
+
+// Absolute difference of two knob readings
+static uint16_t LevelChange(uint16_t A, uint16_t B)
+{
+  return (A > B) ? (A - B) : (B - A);
+}
+
+// Player turned the knob: post ES_HEAT_KNOB_MOVED to the game (counts as
+// user interaction, restarts its inactivity timer) once the knob has moved
+// KNOB_INTERACTION_DELTA counts since the last post. Only called while
+// heat detection is enabled.
+static void CheckKnobInteraction(uint16_t Level)
+{
+  if (LevelChange(Level, LastInteractionLevel) >= KNOB_INTERACTION_DELTA)
+  {
+    LastInteractionLevel = Level;
+    LOG("IN knob\r\n");
+    ES_Event_t KnobEvent;
+    KnobEvent.EventType = ES_HEAT_KNOB_MOVED;
+    KnobEvent.EventParam = Level;
+    if (!PostGameService(KnobEvent))
+    {
+      DB_printf("HeatService: failed to post ES_HEAT_KNOB_MOVED\r\n");
+    }
+  }
+}
+
+// HEAT_KNOB_TRACE: "POT <counts> <zone>" when the knob moves at least
+// POT_TRACE_DELTA counts since the last line, or always if Force (start of
+// a cooking phase). Only called while heat detection is enabled. The zone
+// is vs the current setpoint, so turning the knob slowly shows where the
+// low/ok/high band edges are.
+static void TraceHeatLevel(uint16_t Level, bool Force)
+{
+#if HEAT_KNOB_TRACE
+  static uint16_t LastTracedLevel = 0;
+  if (Force || (LevelChange(Level, LastTracedLevel) >= POT_TRACE_DELTA))
+  {
+    static const char *const ZoneName[] = {"low", "ok", "high"};
+    LastTracedLevel = Level;
+    LOG("POT %u %s\r\n", Level, ZoneName[ClassifyHeat(Level)]);
+  }
+#else
+  (void)Level;
+  (void)Force;
+#endif
+}
+
+// T07-T09 "Stop/Reset LH and HH timer", plus stop sampling. Stopping is
+// also the reset: the next start loads the full duration again.
+static void StopAllHeatTimers(void)
+{
+  ES_Timer_StopTimer(LOW_HEAT_TIMER);
+  ES_Timer_StopTimer(HIGH_HEAT_TIMER);
+  ES_Timer_StopTimer(HEAT_POTENTIOMETER_TIMER);
+}
+
+// T01 / T06 "Increment strike count" + "Buzzer sounds for 0.5 s".
+// The game service does both (AddStrike), and only while a game is running.
+static void AddHeatStrike(void)
+{
+  ES_Event_t StrikeEvent;
+  StrikeEvent.EventType = ES_INCREMENT_STRIKE;
+  StrikeEvent.EventParam = 0;
+  if (!PostGameService(StrikeEvent))
+  {
+    DB_printf("HeatService: failed to post ES_INCREMENT_STRIKE\r\n");
+  }
+}
+
+// Start (or restart) a timer and remember when (see IsTimeoutFor)
+static void StartHeatTimer(uint8_t Num, uint16_t Duration)
+{
+  if (ES_Timer_InitTimer(Num, Duration) != ES_Timer_OK)
+  {
+    DB_printf("StartHeatTimer: timer %d failed to start\r\n", Num);
+  }
+  if (Num < NUM_ES_TIMERS)
+  {
+    TimerStartTime[Num] = ES_Timer_GetTime();
+  }
+}
+
+// True only for a real expiry of timer Num: an ES_TIMEOUT from that timer
+// that arrives at least MIN_TIMEOUT_AGE_MS after it was last started.
+static bool IsTimeoutFor(ES_Event_t ThisEvent, uint8_t Num)
+{
+  if ((ThisEvent.EventType != ES_TIMEOUT) || (ThisEvent.EventParam != Num) ||
+      (Num >= NUM_ES_TIMERS))
+  {
+    return false;
+  }
+  uint16_t Elapsed = (uint16_t)(ES_Timer_GetTime() - TimerStartTime[Num]);
+  return (Elapsed >= MIN_TIMEOUT_AGE_MS);
+}
+
+/*------------------------------- Skeletons -------------------------------*/
+
+// Current heat-knob reading, 0-1023 (10-bit ADC on AN12 / RB12).
+// HardwareInit.c runs the ADC in continuous auto-scan, so this just copies
+// the latest finished conversion; it never waits on the converter.
+static uint16_t ReadHeatLevel(void)
+{
+  // ADC_MultiRead writes one result per channel in the scan mask. Size the
+  // array for the library maximum (8) so adding channels to ADC_SCAN_MASK
+  // in HardwareInit.c can never overrun it.
+  uint32_t Results[ADC_MAX_SCAN_CHANNELS];
+  uint16_t Level;
+
+#if (0 == HEAT_KNOB_WIRED)
+  return DesiredSetpoint; // knob not connected: pretend it is spot on
+#endif
+
+  ADC_MultiRead(Results);
+
+  // Results are ordered by ANx number, lowest first. AN12 is the only
+  // channel scanned today, so it is Results[0]. If a channel below AN12
+  // (AN0-AN11) is added to the scan, update HEAT_POT_RESULT_INDEX.
+  Level = (uint16_t)Results[HEAT_POT_RESULT_INDEX];
+
+  // 10-bit converter; clamp in case of a bad read so thresholds stay valid
+  if (Level > ADC_MAX_COUNT)
+  {
+    Level = ADC_MAX_COUNT;
+  }
+
+#if HEAT_KNOB_REVERSED
+  Level = ADC_MAX_COUNT - Level;
+#endif
+
+  return Level;
+}
+
+// Which zone a reading falls in: Goldilocks is DesiredSetpoint +/-
+// HEAT_ZONE_HALF_WIDTH, so the zone moves with a setpoint profile
+static HeatZone_t ClassifyHeat(uint16_t Reading)
+{
+  // TODO: if HEAT_HYSTERESIS > 0, widen the band around the threshold the
+  // current state would have to cross, e.g. in TempTooLow require
+  // Reading >= LowThreshold + HEAT_HYSTERESIS to count as Goldilocks.
+  // That needs CurrentState, which is a module variable, so it is available.
+  int32_t LowThreshold = (int32_t)DesiredSetpoint - HEAT_ZONE_HALF_WIDTH;
+  int32_t HighThreshold = (int32_t)DesiredSetpoint + HEAT_ZONE_HALF_WIDTH;
+
+  if ((int32_t)Reading < LowThreshold)
+  {
+    return ZONE_LOW;
+  }
+  else if ((int32_t)Reading > HighThreshold)
+  {
+    return ZONE_HIGH;
+  }
+  else
+  {
+    return ZONE_GOLDILOCKS;
+  }
+}
+
+// T01 / T06 "Request heat override(...)"
+// The warning replaces the main message until MessageService's override
+// timer expires or it is cleared (display_state_diagram_v1, D02 / D04)
+static void RequestHeatOverride(const char *pMessage)
+{
+  MS_RequestHeatOverride(pMessage);
+}
+
+// T02 / T05 / T10 / T11 "Clear heat override", and T07-T09 on disable
+// (display diagram D06 / D07): latest main message comes back
+static void ClearHeatOverride(void)
+{
+  MS_ClearHeatOverride();
+}
+
+/*------------------------- Setpoint / Current Temp -----------------------*/
+
+// Setpoint the player should hold, in knob counts. Read on every sample,
+// so this is the place to add a profile later (e.g. vary with the time
+// since ES_HEAT_DETECTION_ENABLE).
+static uint16_t GetDesiredSetpoint(void)
+{
+  return HEAT_SETPOINT_DEFAULT;
+}
+
+// Store the desired setpoint; if it changed (or Force), move the Setpoint
+// (Temperature_Zone) dial to match
+static void UpdateSetpoint(bool Force)
+{
+  uint16_t NewSetpoint = GetDesiredSetpoint();
+  if (Force || (NewSetpoint != DesiredSetpoint))
+  {
+    DesiredSetpoint = NewSetpoint;
+    PostServoAngle(ES_SERVO_SETPOINT_SET, HeatLevelToAngle(DesiredSetpoint));
+  }
+}
+
+// Move the Current Temp dial if the knob moved at least
+// CURRENT_TEMP_TOLERANCE counts since the last angle sent (or Force)
+static void UpdateCurrentTemp(uint16_t Level, bool Force)
+{
+  uint16_t Change = (Level > LastReportedLevel) ? (Level - LastReportedLevel)
+                                                : (LastReportedLevel - Level);
+  if (Force || (Change >= CURRENT_TEMP_TOLERANCE))
+  {
+    LastReportedLevel = Level;
+    PostServoAngle(ES_SERVO_CURRENT_TEMP_SET, HeatLevelToAngle(Level));
+  }
+}
+
+// Heat detection off: both heat dials to 0 deg
+static void ParkHeatServos(void)
+{
+  PostServoAngle(ES_SERVO_SETPOINT_SET, 0);
+  PostServoAngle(ES_SERVO_CURRENT_TEMP_SET, 0);
+}
+
+// Knob counts (0-ADC_MAX_COUNT) -> dial angle (0-180 deg), rounded.
+// 512 (default setpoint) -> 90 deg.
+static uint16_t HeatLevelToAngle(uint16_t Level)
+{
+  if (Level > ADC_MAX_COUNT)
+  {
+    Level = ADC_MAX_COUNT;
+  }
+  return (uint16_t)((((uint32_t)Level * SERVO_MAX_ANGLE) + (ADC_MAX_COUNT / 2)) /
+                    ADC_MAX_COUNT);
+}
+
+static void PostServoAngle(ES_EventType_t ServoEvent, uint16_t Angle)
+{
+  ES_Event_t NewEvent;
+  NewEvent.EventType = ServoEvent;
+  NewEvent.EventParam = Angle;
+  if (!PostServoService(NewEvent))
+  {
+    DB_printf("HeatService: failed to post servo angle\r\n");
+  }
+}
+
+/*------------------------------ End of file ------------------------------*/

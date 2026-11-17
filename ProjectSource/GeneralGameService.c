@@ -1,0 +1,789 @@
+/****************************************************************************
+ Module
+   GeneralGameService.c
+
+ Description
+   Top-level game flow for the Krabby Patty game, implemented as a flat state
+   machine that follows Documentation/general_state_diagram_v1.drawio.pdf
+   (transitions T00-T13):
+
+     Welcome -> Waiting for Patty -> Cooking -> Awaiting Seasoning
+             -> Awaiting Cheese -> Awaiting Veggies -> Awaiting Buns
+             -> Result -> Welcome
+
+   Each ingredient step runs a timer. If the timer runs out before the
+   ingredient is detected, the player gets a strike, the buzzer pulses, and
+   the timer restarts (self-transition).
+
+ Timer usage
+   All framework timers post ES_TIMEOUT with EventParam = the timer number
+   (see ES_Timer_Tick_Resp in ES_Timers.c), so each ES_TIMEOUT is matched
+   on EventParam to tell the timers apart.
+   GENERAL_TIMER          - shared by every step (patty, cooking, seasoning,
+                            cheese, veggies, buns, end game). Only one step is
+                            active at a time, so the current state tells us
+                            which step timed out.
+   BUZZER_ACTUATION_TIMER - turns the buzzer off after each strike pulse.
+   INACTIVITY_TIMER       - restarted by every user-interaction event while a
+                            game is in progress. If it expires (20 s with no
+                            interaction), the game resets to Welcome.
+   OVERALL_GAME_TIMER     - overall game clock. A single framework timer
+                            tops out at 65.5 s (16-bit count), so this is a
+                            repeating OVERALL_TICK_MS tick that adds up
+                            GameElapsedMs. Starts on T01, keeps running
+                            through Result, and is stopped and zeroed every
+                            time the game enters Welcome (inactive there).
+                            - GAME_TIME_LIMIT_MS (90 s): a game still in
+                              progress is forced into Result.
+                            - OVERALL_GAME_MAX_MS (120 s): full scale of the
+                              Timer_Servo (0 deg at start, 180 deg here);
+                              the tick stops at this point.
+                            90 s play + 30 s Result = 120 s, so the servo
+                            reaches 180 deg as Result ends.
+
+ Stale timeouts
+   Stopping or restarting a timer does not remove an ES_TIMEOUT that is
+   already waiting in this service's queue. If a sensor event and a timer
+   expiry land together, the timer gets restarted for the next step, and
+   then the old timeout would be taken as the new step's timeout. To catch
+   this, every timer is started through StartGameTimer(), which records the
+   start time (ES_Timer_GetTime(), 1 ms ticks). IsTimeoutFor() only accepts
+   a timeout if the timer has been running for at least MIN_TIMEOUT_AGE_MS.
+   A stale timeout arrives within a few ms of the restart; a real one never
+   arrives sooner than the shortest timer (0.5 s), so the two cannot be
+   confused. No extra timers are needed.
+
+ ---------------------------------------------------------------------------
+ STILL TO IMPLEMENT OUTSIDE THIS MODULE
+ ---------------------------------------------------------------------------
+   EventCheckers.c - event checkers that post to this service
+   (then add them to EVENT_CHECK_LIST in ES_Configure.h):
+     - Check4StartButton -> ES_START_PRESS
+     - Check4Patty       -> ES_PATTY_DETECTED    (break beam)
+     - Check4Seasoning   -> ES_SEASONING_DETECTED (switch flip)
+     - Check4Cheese      -> ES_CHEESE_DETECTED
+     - Check4Veggies     -> ES_VEGGIES_DETECTED
+     - Check4Bun         -> ES_BUN_DETECTED
+
+   Servos - this service posts the Timer_Servo angle (game clock) and
+     ES_DISPENSE_TREAT (Result) to ServoService.c, which owns all servos.
+
+   Board - LEDs: Patty (RB6), Cheese (RB7), Veggies (RB9), Bun (RB8).
+     There are no Seasoning or heat-knob LEDs, so the diagram's actions for
+     those are omitted. Patty/Cheese LEDs only work with UART_DEBUG_MODE 0
+     (HardwareInit.h). Buzzer is OC5 on RB13 (Timer3).
+ ---------------------------------------------------------------------------
+****************************************************************************/
+/*----------------------------- Include Files -----------------------------*/
+// This module
+#include "GeneralGameService.h"
+
+// Hardware
+#include <xc.h>
+#include <stdio.h>
+
+// Event & Services Framework
+#include "ES_Configure.h"
+#include "ES_Framework.h"
+#include "ES_DeferRecall.h"
+#include "terminal.h"
+#include "dbprintf.h"
+#include "DebugLog.h"
+
+// Display HAL
+#include "DM_Display.h"
+
+// Pin/PWM assignments (BUZZER_CHANNEL, UART_DEBUG_MODE)
+#include "HardwareInit.h"
+
+// Main message (MS_SetMessage)
+#include "MessageService.h"
+
+// Other services this one posts to
+#include "HeatService.h"   // heat detection enable/disable
+#include "ServoService.h"  // Timer_Servo, dispense
+
+// PWM library (buzzer). Not on the include path, so use a relative path
+// (same as HardwareInit.c)
+#include "../PIC32_PWM_Lib/PWM_PIC32.h"
+
+/*----------------------------- Module Defines ----------------------------*/
+// Framework timer tick is 1 ms (ES_Timer_RATE_1mS in main.c)
+// All durations are tentative (diagram page 3).
+#define PATTY_TIME_MS       10000 // 10 seconds
+#define COOKING_TIME_MS    20000 // 20 seconds
+#define SEASONING_TIME_MS   10000 // 10 seconds
+#define CHEESE_TIME_MS      10000 // 10 seconds
+#define VEGGIES_TIME_MS     10000 // 10 seconds
+#define BUNS_TIME_MS        10000 // 10 seconds
+#define END_GAME_TIME_MS   30000 // 30 seconds
+#define BUZZER_PULSE_MS      500 // 0.5 s beep per strike (matches the diagram)
+#define INACTIVITY_TIME_MS 20000
+
+// Overall game clock (OVERALL_GAME_TIMER). Both values may change; keep
+// them multiples of OVERALL_TICK_MS. uint32_t because they exceed 65535.
+#define OVERALL_GAME_MAX_MS  120000UL // Timer_Servo full scale (180 deg)
+#define GAME_TIME_LIMIT_MS    90000UL // force Result if still playing
+#define OVERALL_TICK_MS        1000   // servo update / counting step
+// Timer_Servo calibration (pulse widths) lives in ServoService.c
+// A timeout that arrives sooner than this after its timer was (re)started
+// is a stale leftover and is ignored. Must stay well below the shortest
+// timer duration (BUZZER_PULSE_MS).
+#define MIN_TIMEOUT_AGE_MS   100
+
+#define NUM_ES_TIMERS         16 // framework timers 0-15
+
+// Buzzer PWM duty while sounding. The channel (BUZZER_CHANNEL) comes from
+// HardwareInit.h so it always matches the hardware setup.
+#define BUZZER_DUTY_ON     50 // 50 percent
+
+// "#allowed strikes" in the result formula. TODO: final value not decided.
+#define ALLOWED_STRIKES 3
+
+#define RESULT_MSG_LEN 32
+
+/*------------------------------ Module Types -----------------------------*/
+typedef enum
+{
+  InitPState,
+  WelcomeState,
+  WaitingForPatty,
+  Cooking,
+  AwaitingSeasoning,
+  AwaitingCheese,
+  AwaitingVeggies,
+  AwaitingBuns,
+  Result
+} GameState_t;
+
+typedef enum
+{
+  PATTY_LED,
+  CHEESE_LED,
+  VEGGIES_LED,
+  BUNS_LED,
+  NUM_LEDS
+  // No Seasoning or heat-knob LED on the board
+} GameLED_t;
+
+/*---------------------------- Module Functions ---------------------------*/
+static void EnterWelcomeState(void);
+static void EnterResultState(void);
+static void AddStrike(void);
+static void StartOverallGameTimer(void);
+static void StopOverallGameTimer(void);
+static void HandleOverallGameTick(void);
+static void SetGameProgressServo(uint32_t ElapsedMs);
+static void DispenseTreat(void);
+static void ClearAllTimers(void);
+static void ResetGame(void);
+static bool IsGameInProgress(void);
+static bool IsUserInteraction(ES_EventType_t EventType);
+static void StartGameTimer(uint8_t Num, uint16_t Duration);
+static bool IsTimeoutFor(ES_Event_t ThisEvent, uint8_t Num);
+
+// Hardware / other-service helpers (skeletons, see TODOs)
+static void SetGameState(GameState_t NewState);
+static void SetLED(GameLED_t WhichLED, bool On);
+static void SetAllLEDsOff(void);
+static void BuzzerOn(void);
+static void BuzzerOff(void);
+static void SetMainMessage(const char *pMessage);
+static void PostHeatDetection(bool Enable);
+
+/*---------------------------- Module Variables ---------------------------*/
+// with the introduction of Gen2, we need a module level Priority variable
+static uint8_t MyPriority;
+static GameState_t CurrentState = InitPState;
+static uint8_t StrikeCount = 0;
+static char ResultMsg[RESULT_MSG_LEN];
+// ES_Timer_GetTime() value when each timer was last started (see
+// StartGameTimer / IsTimeoutFor)
+static uint16_t TimerStartTime[NUM_ES_TIMERS];
+// Overall game clock: time since T01, and whether the tick is running.
+// The flag (not just the stale-timeout check) is needed because a tick
+// started up to a second ago can still be queued when the clock stops.
+static uint32_t GameElapsedMs = 0;
+static bool OverallTimerActive = false;
+
+/*------------------------------ Module Code ------------------------------*/
+/****************************************************************************
+ Function
+     InitGameService
+
+ Description
+     Saves away the priority, and posts the initial ES_INIT event
+****************************************************************************/
+bool InitGameService(uint8_t Priority)
+{
+  ES_Event_t ThisEvent;
+
+  MyPriority = Priority;
+  CurrentState = InitPState;
+
+  ThisEvent.EventType = ES_INIT;
+  if (PostGameService(ThisEvent) == true)
+  {
+    return true;
+  }
+  else
+  {
+    return false;
+  }
+}
+
+/****************************************************************************
+ Function
+     PostGameService
+****************************************************************************/
+bool PostGameService(ES_Event_t ThisEvent)
+{
+  return ES_PostToService(MyPriority, ThisEvent);
+}
+
+/****************************************************************************
+ Function
+    RunGameService
+
+ Description
+   Implements the general game state machine (T00-T13).
+****************************************************************************/
+ES_Event_t RunGameService(ES_Event_t ThisEvent)
+{
+  ES_Event_t ReturnEvent;
+  ReturnEvent.EventType = ES_NO_EVENT; // assume no errors
+
+  // Drop stale timeouts (left in the queue from before a restart) here, so
+  // nothing below can act on them. See "Stale timeouts" in the header.
+  if ((ThisEvent.EventType == ES_TIMEOUT) &&
+      !IsTimeoutFor(ThisEvent, (uint8_t)ThisEvent.EventParam))
+  {
+    DB_printf("Ignored stale timeout on timer %d\r\n", ThisEvent.EventParam);
+    return ReturnEvent;
+  }
+
+  // The buzzer pulse ends the same way in every state, so handle it first
+  if (IsTimeoutFor(ThisEvent, BUZZER_ACTUATION_TIMER))
+  {
+    BuzzerOff();
+    return ReturnEvent;
+  }
+
+  // 20 s with no user interaction during a game -> reset to Welcome
+  if (IsTimeoutFor(ThisEvent, INACTIVITY_TIMER))
+  {
+    if (IsGameInProgress())
+    {
+      DB_printf("Inactivity timeout, resetting game\r\n");
+      ResetGame();
+    }
+    return ReturnEvent;
+  }
+
+  // Overall game clock tick (servo, 90 s limit), the same in every state
+  if (IsTimeoutFor(ThisEvent, OVERALL_GAME_TIMER))
+  {
+    HandleOverallGameTick();
+    return ReturnEvent;
+  }
+
+  // Any user interaction during a game restarts the inactivity window,
+  // even if it is not the ingredient the current state is waiting for.
+  // The event still falls through to the state machine below.
+  if (IsGameInProgress() && IsUserInteraction(ThisEvent.EventType))
+  {
+    StartGameTimer(INACTIVITY_TIMER, INACTIVITY_TIME_MS);
+  }
+
+  // A strike posted by another service (e.g. the heat service) counts
+  // during any active step of the game. It is not user interaction, so it
+  // does not restart the inactivity timer.
+  if ((ThisEvent.EventType == ES_INCREMENT_STRIKE) && IsGameInProgress())
+  {
+    AddStrike();
+    return ReturnEvent;
+  }
+
+  // From here on, only GENERAL_TIMER timeouts are meaningful
+  bool StepTimeout = IsTimeoutFor(ThisEvent, GENERAL_TIMER);
+
+  switch (CurrentState)
+  {
+    case InitPState:
+    {
+      if (ThisEvent.EventType == ES_INIT)   // T00
+      {
+        // GPIO, SPI, and display init already happen in main()
+        // (HW_InitAll + DM_TakeInitDisplayStep) before the framework starts.
+        SetAllLEDsOff();
+        BuzzerOff();
+        ClearAllTimers();
+        StrikeCount = 0;
+        EnterWelcomeState();
+      }
+    }
+    break;
+
+    case WelcomeState:
+    {
+      if (ThisEvent.EventType == ES_START_PRESS)   // T01
+      {
+        SetLED(PATTY_LED, true);
+        StartGameTimer(GENERAL_TIMER, PATTY_TIME_MS);
+        StartGameTimer(INACTIVITY_TIMER, INACTIVITY_TIME_MS);
+        StartOverallGameTimer();
+        SetMainMessage("YTTAP");
+        SetGameState(WaitingForPatty);
+      }
+    }
+    break;
+
+    case WaitingForPatty:
+    {
+      if (StepTimeout)   // T02
+      {
+        StartGameTimer(GENERAL_TIMER, PATTY_TIME_MS);
+        AddStrike(); // Note this also takes care of the buzzer action
+      }
+      else if (ThisEvent.EventType == ES_PATTY_DETECTED)   // T03
+      {
+        ES_Timer_StopTimer(GENERAL_TIMER);
+        SetLED(PATTY_LED, false);
+        PostHeatDetection(true);
+        StartGameTimer(GENERAL_TIMER, COOKING_TIME_MS);
+        SetMainMessage("COOK PATTY");
+        SetGameState(Cooking);
+      }
+    }
+    break;
+
+    case Cooking:
+    {
+      if (StepTimeout)   // T04
+      {
+        ES_Timer_StopTimer(GENERAL_TIMER);
+        StartGameTimer(GENERAL_TIMER, SEASONING_TIME_MS);
+        SetMainMessage("Season your patty");
+        SetGameState(AwaitingSeasoning);
+      }
+    }
+    break;
+
+    case AwaitingSeasoning:
+    {
+      if (StepTimeout)   // T05
+      {
+        StartGameTimer(GENERAL_TIMER, SEASONING_TIME_MS);
+        AddStrike();
+        SetMainMessage("Faster!");
+      }
+      else if (ThisEvent.EventType == ES_SEASONING_DETECTED)   // T06 (switch flip)
+      {
+        ES_Timer_StopTimer(GENERAL_TIMER);
+        SetLED(CHEESE_LED, true);
+        StartGameTimer(GENERAL_TIMER, CHEESE_TIME_MS);
+        SetMainMessage("ESEEHC");
+        SetGameState(AwaitingCheese);
+      }
+    }
+    break;
+
+    case AwaitingCheese:
+    {
+      if (StepTimeout)   // T07
+      {
+        StartGameTimer(GENERAL_TIMER, CHEESE_TIME_MS);
+        AddStrike();
+      }
+      else if (ThisEvent.EventType == ES_CHEESE_DETECTED)   // T08
+      {
+        ES_Timer_StopTimer(GENERAL_TIMER);
+        SetLED(CHEESE_LED, false);
+        SetLED(VEGGIES_LED, true);
+        StartGameTimer(GENERAL_TIMER, VEGGIES_TIME_MS);
+        SetMainMessage("SEIGGEV");
+        SetGameState(AwaitingVeggies);
+      }
+    }
+    break;
+
+    case AwaitingVeggies:
+    {
+      if (StepTimeout)   // T09
+      {
+        StartGameTimer(GENERAL_TIMER, VEGGIES_TIME_MS);
+        AddStrike();
+      }
+      else if (ThisEvent.EventType == ES_VEGGIES_DETECTED)   // T10
+      {
+        ES_Timer_StopTimer(GENERAL_TIMER);
+        SetLED(VEGGIES_LED, false);
+        PostHeatDetection(false);
+        SetLED(BUNS_LED, true);
+        StartGameTimer(GENERAL_TIMER, BUNS_TIME_MS);
+        SetMainMessage("SNUB");
+        SetGameState(AwaitingBuns);
+      }
+    }
+    break;
+
+    case AwaitingBuns:
+    {
+      if (StepTimeout)   // T11
+      {
+        StartGameTimer(GENERAL_TIMER, BUNS_TIME_MS);
+        AddStrike();
+      }
+      else if (ThisEvent.EventType == ES_BUN_DETECTED)   // T12
+      {
+        EnterResultState();
+      }
+    }
+    break;
+
+    case Result:
+    {
+      if (StepTimeout)   // T13
+      {
+        ClearAllTimers();
+        StrikeCount = 0;
+        SetMainMessage("");
+        EnterWelcomeState();
+      }
+    }
+    break;
+
+    default:
+    {}
+    break;
+  }
+
+  return ReturnEvent;
+}
+
+/***************************************************************************
+ private functions
+ ***************************************************************************/
+
+// Every state change goes through here so it shows up in the UART trace
+static void SetGameState(GameState_t NewState)
+{
+  // Same order as GameState_t
+  static const char *const StateName[] = {
+    "init", "welcome", "wait patty", "cooking", "wait season",
+    "wait cheese", "wait veggies", "wait bun", "result"};
+  if (NewState != CurrentState)
+  {
+    LOG("G %s\r\n", StateName[NewState]);
+  }
+  CurrentState = NewState;
+}
+
+// Welcome state entry action. Every path back to Welcome (T00, T13,
+// inactivity reset) comes through here, so the overall game clock is
+// stopped and zeroed here.
+static void EnterWelcomeState(void)
+{
+  StopOverallGameTimer();
+  SetMainMessage("Press start button to play");
+  SetGameState(WelcomeState);
+}
+
+// T12 actions, also used when the 90 s game time limit hits mid-game.
+// Turning everything off covers the time-limit case, where any step's
+// LED (and heat detection, Cooking..Veggies) may still be on; for T12
+// those are already off and repeating them is harmless.
+// The overall game clock keeps running through Result.
+static void EnterResultState(void)
+{
+  ES_Timer_StopTimer(GENERAL_TIMER);
+  SetAllLEDsOff();
+  PostHeatDetection(false);
+  ES_Timer_StopTimer(INACTIVITY_TIMER); // game is over, Result has its own timer
+  StartGameTimer(GENERAL_TIMER, END_GAME_TIME_MS);
+
+  // Score = max(0, (allowed - actual) / allowed), shown as a percent
+  uint8_t Score = 0;
+  if (StrikeCount < ALLOWED_STRIKES)
+  {
+    Score = (uint8_t)(((ALLOWED_STRIKES - StrikeCount) * 100u) / ALLOWED_STRIKES);
+  }
+  snprintf(ResultMsg, sizeof(ResultMsg), "Your Patty was %u%%", Score);
+  SetMainMessage(ResultMsg);
+  DispenseTreat(); // every Result (finished or time limit)
+  SetGameState(Result);
+}
+
+// T01: start the overall game clock from 0 (servo at 0 deg)
+static void StartOverallGameTimer(void)
+{
+  GameElapsedMs = 0;
+  SetGameProgressServo(GameElapsedMs);
+  OverallTimerActive = true;
+  StartGameTimer(OVERALL_GAME_TIMER, OVERALL_TICK_MS);
+}
+
+// Entering Welcome: clock off and zeroed, servo back to 0 deg
+static void StopOverallGameTimer(void)
+{
+  ES_Timer_StopTimer(OVERALL_GAME_TIMER);
+  OverallTimerActive = false;
+  GameElapsedMs = 0;
+  SetGameProgressServo(GameElapsedMs);
+}
+
+// One OVERALL_TICK_MS step of the overall game clock
+static void HandleOverallGameTick(void)
+{
+  if (!OverallTimerActive)
+  {
+    return; // tick queued before the clock was stopped
+  }
+
+  GameElapsedMs += OVERALL_TICK_MS;
+  if (GameElapsedMs >= OVERALL_GAME_MAX_MS)
+  {
+    // Full scale: hold the servo at 180 deg until the game enters Welcome
+    GameElapsedMs = OVERALL_GAME_MAX_MS;
+    OverallTimerActive = false;
+  }
+  else
+  {
+    // Restarted here, so each tick also includes the few ms it waited in
+    // the queue (well under a second of drift over a 120 s game).
+    StartGameTimer(OVERALL_GAME_TIMER, OVERALL_TICK_MS);
+  }
+  SetGameProgressServo(GameElapsedMs);
+
+  // Time limit: end the game wherever it is. Result then runs its usual
+  // 30 s (T13), during which the clock keeps counting toward 120 s.
+  if ((GameElapsedMs >= GAME_TIME_LIMIT_MS) && IsGameInProgress())
+  {
+    DB_printf("Game time limit reached, going to Result\r\n");
+    EnterResultState();
+  }
+}
+
+// Timer_Servo: 0 deg at 0 ms, 180 deg at OVERALL_GAME_MAX_MS, linear in
+// between (1.5 deg per 1 s tick, rounded to whole degrees). ServoService
+// turns the angle into a pulse width.
+static void SetGameProgressServo(uint32_t ElapsedMs)
+{
+  if (ElapsedMs > OVERALL_GAME_MAX_MS)
+  {
+    ElapsedMs = OVERALL_GAME_MAX_MS;
+  }
+  ES_Event_t ServoEvent;
+  ServoEvent.EventType = ES_SERVO_TIMER_SET;
+  ServoEvent.EventParam = (uint16_t)(((ElapsedMs * SERVO_MAX_ANGLE) +
+                                      (OVERALL_GAME_MAX_MS / 2)) /
+                                     OVERALL_GAME_MAX_MS);
+  if (!PostServoService(ServoEvent))
+  {
+    DB_printf("SetGameProgressServo: failed to post to ServoService\r\n");
+  }
+}
+
+// Result entry: PLACEHOLDER dispense sweep (ServoService)
+static void DispenseTreat(void)
+{
+  ES_Event_t DispenseEvent;
+  DispenseEvent.EventType = ES_DISPENSE_TREAT;
+  DispenseEvent.EventParam = 0;
+  if (!PostServoService(DispenseEvent))
+  {
+    DB_printf("DispenseTreat: failed to post to ServoService\r\n");
+  }
+}
+
+// Common strike action for T02, T05, T07, T09, T11 (and heat-service strikes)
+static void AddStrike(void)
+{
+  StrikeCount++;
+  BuzzerOn();
+  StartGameTimer(BUZZER_ACTUATION_TIMER, BUZZER_PULSE_MS);
+  LOG("STR %d\r\n", StrikeCount);
+}
+
+static void ClearAllTimers(void)
+{
+  ES_Timer_StopTimer(GENERAL_TIMER);
+  ES_Timer_StopTimer(INACTIVITY_TIMER);
+  ES_Timer_StopTimer(BUZZER_ACTUATION_TIMER);
+  BuzzerOff(); // stopping the buzzer timer early would leave the buzzer on
+}
+
+// Inactivity reset: abandon the current game from any active step
+static void ResetGame(void)
+{
+  ClearAllTimers();
+  SetAllLEDsOff();
+  PostHeatDetection(false); // heat detection may be on (Cooking..Veggies)
+  StrikeCount = 0;
+  EnterWelcomeState();
+}
+
+// True from Waiting for Patty through Awaiting Buns
+static bool IsGameInProgress(void)
+{
+  return (CurrentState != InitPState) && (CurrentState != WelcomeState) &&
+         (CurrentState != Result);
+}
+
+// Events that come from the player (not from timers or other services).
+// ES_HEAT_KNOB_MOVED is posted by the heat service, but only when the
+// player turns the knob (and only while heat detection is enabled).
+static bool IsUserInteraction(ES_EventType_t EventType)
+{
+  switch (EventType)
+  {
+    case ES_START_PRESS:
+    case ES_PATTY_DETECTED:
+    case ES_SEASONING_DETECTED:
+    case ES_CHEESE_DETECTED:
+    case ES_VEGGIES_DETECTED:
+    case ES_BUN_DETECTED:
+    case ES_HEAT_KNOB_MOVED:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Start (or restart) a framework timer and remember when, so IsTimeoutFor
+// can tell a real expiry from a stale one. Use this instead of calling
+// ES_Timer_InitTimer directly anywhere in this service.
+static void StartGameTimer(uint8_t Num, uint16_t Duration)
+{
+  if (ES_Timer_InitTimer(Num, Duration) != ES_Timer_OK)
+  {
+    DB_printf("StartGameTimer: timer %d failed to start\r\n", Num);
+  }
+  if (Num < NUM_ES_TIMERS)
+  {
+    TimerStartTime[Num] = ES_Timer_GetTime();
+  }
+}
+
+// True only for a real expiry of timer Num: an ES_TIMEOUT from that timer
+// that arrives at least MIN_TIMEOUT_AGE_MS after it was last started.
+// The tick count is 16 bits and wraps every 65.5 s; unsigned subtraction
+// still gives the right elapsed time because every timer here is < 65.5 s.
+static bool IsTimeoutFor(ES_Event_t ThisEvent, uint8_t Num)
+{
+  if ((ThisEvent.EventType != ES_TIMEOUT) || (ThisEvent.EventParam != Num) ||
+      (Num >= NUM_ES_TIMERS))
+  {
+    return false;
+  }
+  uint16_t Elapsed = (uint16_t)(ES_Timer_GetTime() - TimerStartTime[Num]);
+  return (Elapsed >= MIN_TIMEOUT_AGE_MS);
+}
+
+/*----------------------- Hardware / service helpers ----------------------*/
+
+// LEDs are active HIGH (pin -> resistor -> LED -> GND); pins and their
+// output direction are set up in InitDigitalPins() in HardwareInit.c
+static void SetLED(GameLED_t WhichLED, bool On)
+{
+  // Trace only real changes (SetAllLEDsOff runs on every reset). Patty and
+  // Cheese are traced even in UART_DEBUG_MODE, where their pins are the UART.
+  static const char *const LEDName[NUM_LEDS] = {"patty", "cheese", "veggies", "bun"};
+  static bool LEDIsOn[NUM_LEDS]; // all start OFF (InitDigitalPins)
+  if ((WhichLED < NUM_LEDS) && (LEDIsOn[WhichLED] != On))
+  {
+    LEDIsOn[WhichLED] = On;
+    LOG("LED %s %d\r\n", LEDName[WhichLED], On ? 1 : 0);
+  }
+
+  switch (WhichLED)
+  {
+    case PATTY_LED:
+#if (0 == UART_DEBUG_MODE)
+      LATBbits.LATB6 = On; // RB6 (pin 15), Patty_LED
+#endif // in UART debug mode RB6 is U1RX, so leave it alone
+      break;
+    case CHEESE_LED:
+#if (0 == UART_DEBUG_MODE)
+      LATBbits.LATB7 = On; // RB7 (pin 16), Cheese_LED
+#endif // in UART debug mode RB7 is U1TX, so leave it alone
+      break;
+    case VEGGIES_LED:
+      LATBbits.LATB9 = On; // RB9 (pin 18), D8 Veggies_LED
+      break;
+    case BUNS_LED:
+      LATBbits.LATB8 = On; // RB8 (pin 17), D9 Bun_LED
+      break;
+    default:
+      break;
+  }
+}
+
+static void SetAllLEDsOff(void)
+{
+  for (GameLED_t i = PATTY_LED; i < NUM_LEDS; i++)
+  {
+    SetLED(i, false);
+  }
+}
+
+// The buzzer is OC5 -> RB13 -> Q5 gate -> BZ1, on its own timer (Timer3).
+// HW_InitAll() already sets the tone frequency (BUZZER_FREQ_HZ) and starts
+// the channel at 0% duty (silent), so on/off is just a duty-cycle change.
+// Buzzer state, only for the trace (log changes, not every BuzzerOff call)
+static bool BuzzerIsOn = false;
+
+static void BuzzerOn(void)
+{
+  if (!BuzzerIsOn)
+  {
+    BuzzerIsOn = true;
+    LOG("BZ 1\r\n");
+  }
+  // 50% duty gives the strongest square wave. To change the pitch instead,
+  // call PWMSetup_SetFreqOnTimer(NewFreqHz, _Timer3_) first (Timer3 only
+  // drives the buzzer, so this does not affect the servos on Timer2).
+  if (!PWMOperate_SetDutyOnChannel(BUZZER_DUTY_ON, BUZZER_CHANNEL))
+  {
+    DB_printf("BuzzerOn: illegal PWM channel or duty\r\n");
+  }
+}
+
+static void BuzzerOff(void)
+{
+  if (BuzzerIsOn)
+  {
+    BuzzerIsOn = false;
+    LOG("BZ 0\r\n");
+  }
+  // 0% duty holds RB13 low, which keeps Q5 off (buzzer silent)
+  if (!PWMOperate_SetDutyOnChannel(0, BUZZER_CHANNEL))
+  {
+    DB_printf("BuzzerOff: illegal PWM channel\r\n");
+  }
+}
+
+static void SetMainMessage(const char *pMessage)
+{
+  // MessageService copies the string, so pMessage only has to be valid for
+  // the duration of this call. A pointer would not fit in the 16-bit
+  // EventParam, so this is a direct function call instead of an event.
+  LOG("MSG %s\r\n", (pMessage != NULL) ? pMessage : "");
+  MS_SetMessage(pMessage);
+}
+
+// The heat service handles both, and on disable also clears any heat
+// warning on the display (MS_ClearHeatOverride) and parks its two servos
+static void PostHeatDetection(bool Enable)
+{
+  ES_Event_t NewEvent;
+  NewEvent.EventType = Enable ? ES_HEAT_DETECTION_ENABLE
+                              : ES_HEAT_DETECTION_DISABLE;
+  NewEvent.EventParam = 0;
+  if (!PostHeatService(NewEvent))
+  {
+    DB_printf("PostHeatDetection: failed to post to HeatService\r\n");
+  }
+}
+
+/*------------------------------ End of file ------------------------------*/

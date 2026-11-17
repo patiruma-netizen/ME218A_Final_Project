@@ -1,0 +1,20 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"type": "MPLAB-CMake",
+			"label": "Framework4PIC32_2026: default - Build (Production)",
+			"action": "fullbuild",
+			"buildType": "production",
+			"configName": "default",
+			"configPath": "${workspaceFolder}/.vscode/Framework4PIC32_2026.mplab.json",
+			"problemMatcher": [
+				"$cmakeGenerate",
+				"$cmakeBuildCompiler",
+				"$cmakeBuildLinker",
+				"$cmakeBuildLinkerMultipleDef"
+			],
+			"group": "build"
+		}
+	]
+}
