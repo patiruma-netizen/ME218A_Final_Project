@@ -100,7 +100,7 @@
 // 1 = toggle switch: every change of position counts as a flip
 // 0 = push button / momentary: only the press (move to active) counts
 // SW2 is a toggle switch (confirmed), so 1.
-#define SEASONING_ANY_FLIP      1
+#define SEASONING_ANY_FLIP      0
 
 /*------------------------------ Module Types -----------------------------*/
 typedef struct

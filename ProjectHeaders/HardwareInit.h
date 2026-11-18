@@ -20,7 +20,7 @@
 //   0 = LED mode: RB6 = Patty LED, RB7 = Cheese LED. The UART stays on
 //       internally so printf/DB_printf never stall, but U1TX is unmapped
 //       from RB7 and the receiver is off, so nothing reaches the terminal.
-#define UART_DEBUG_MODE 1
+#define UART_DEBUG_MODE 0
 
 /*------------------------- PWM channel assignments -----------------------*/
 // Channel number = OCx number. Shared by HardwareInit.c (setup) and the

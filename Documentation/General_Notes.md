@@ -96,3 +96,23 @@ Adding all 4 servos caused the whole circuit to tweak:
 2) The seasoning switch flip is consistently detected when I plug the oscilloscope probe onto the input PIC pin getting the Seasoning Switch Input, but when I take the oscilloscope probe off, it only works sometimes
 
 3) Less pressing, but I need to make my connections a little cleaner and stronger so they can actually fit cleanly with the rest of the mechanical hardware
+
+
+Final Day Tasks: 
+- Wire up the LEDs & run the code as is to check that everything is still intact
+
+- Fix the button issue and stop UART debug mode to actually power on all LEDs
+
+- Change display font and increase the speed of all of the scrolling
+
+- Pot must be 0 when temperature detection is off, and if it is not, should have a buzzer sound and display "Turn off heat!" — timer associated with this can be 5 seconds
+    - Temperature Set servo should always be listening to the potentiometer, even when temperature detection is off
+
+- For each step you want Claude to do, do the following:
+    - Start with the high level idea of what you want to make happen
+    - Ask Claude what are the exact coding changes that would be necessary to implement this idea & tell it to ask you for any specific clarifications rather than making assumptions about anything
+    - Ask Claude about any potential side effects of this modification to the code (e.g., reducing the number of chars that can be displayed at a time, changing the state diagram as exists in the code)
+    - Evaluate whether any of these potential side effects are actually harmful and decide whether to proceed
+    - If you proceed, have Claude tell you  exactly what coding changes it had to make, why, and how that should impact the game play
+    - 
+    -  

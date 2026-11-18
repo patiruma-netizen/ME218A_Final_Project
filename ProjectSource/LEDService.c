@@ -54,6 +54,7 @@
 
 // Display HAL
 #include "DM_Display.h"
+#include "FontStuff.h"
 
 /*----------------------------- Module Defines ----------------------------*/
 
@@ -173,7 +174,7 @@ ES_Event_t RunLEDService(ES_Event_t ThisEvent)
           FirstLetter = false; // every later letter is not the first, so it will scroll
           // this will only run on the first call
         } else {
-          DM_ScrollDisplayBuffer(4); // scroll the display buffer 4 columns (1 character) to the left
+          DM_ScrollDisplayBuffer(FONT_CHAR_WIDTH); // scroll the display buffer 1 character to the left
         }
         DM_AddChar2DisplayBuffer((unsigned char)ThisEvent.EventParam);
         if (!DM_TakeDisplayUpdateStep())

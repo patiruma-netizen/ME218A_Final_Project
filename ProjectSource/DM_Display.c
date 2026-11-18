@@ -24,7 +24,7 @@
 /*----------------------------- Module Defines ----------------------------*/
 #define NumModules 4
 #define NUM_ROWS   8
-#define NUM_ROWS_IN_FONT 5
+#define NUM_ROWS_IN_FONT FONT_HEIGHT
 #define DM_START_SHUTDOWN 0x0C00
 #define DM_END_SHUTDOWN   0x0C01
 #define DM_DISABLE_CODEB  0x0900
@@ -215,6 +215,11 @@ void DM_ScrollDisplayBuffer( uint8_t NumCols2Scroll)
 void DM_AddChar2DisplayBuffer( unsigned char Char2Display)
 {
     uint8_t WhichRow;
+    // show everything in upper case (lowercase letters map to capitals)
+    if ((Char2Display >= 'a') && (Char2Display <= 'z'))
+    {
+        Char2Display = (unsigned char)(Char2Display - ('a' - 'A'));
+    }
     for (WhichRow = 0; WhichRow < NUM_ROWS_IN_FONT; WhichRow++)
     {
         DM_Display[WhichRow].ByBytes[0]  |= getFontLine(Char2Display, WhichRow);
@@ -422,7 +427,7 @@ uint8_t r;
     haltOnSPISetupError("Put accepted row 8");
 
   // 3) Use Query to verify the OTHER functions against the 'A' trace
-  static const uint32_t ExpectA[8] = {0x06, 0x0A, 0x0E, 0x0A, 0x0A, 0, 0, 0};
+  static const uint32_t ExpectA[8] = {0x1C, 0x22, 0x22, 0x22, 0x3E, 0x22, 0x22, 0};
   DM_ClearDisplayBuffer();
   DM_AddChar2DisplayBuffer('A');
   for (r = 0; r < 8; r++)
@@ -430,11 +435,11 @@ uint8_t r;
     DM_QueryRowData(r, &RowVal);
     if (RowVal != ExpectA[r]) haltOnSPISetupError("AddChar('A') mismatch");
   }
-  DM_ScrollDisplayBuffer(4);
+  DM_ScrollDisplayBuffer(FONT_CHAR_WIDTH);
   for (r = 0; r < 8; r++)
   {
     DM_QueryRowData(r, &RowVal);
-    if (RowVal != (ExpectA[r] << 4)) haltOnSPISetupError("Scroll(4) mismatch");
+    if (RowVal != (ExpectA[r] << FONT_CHAR_WIDTH)) haltOnSPISetupError("Scroll(char width) mismatch");
   }
   DM_ClearDisplayBuffer();   // leave a clean buffer for the visual tests that follow
 
