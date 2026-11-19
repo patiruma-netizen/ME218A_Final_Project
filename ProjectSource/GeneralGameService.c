@@ -170,6 +170,16 @@ typedef enum
   // No Seasoning or heat-knob LED on the board
 } GameLED_t;
 
+// Ingredients with a scrambled-name prompt (no prompt for seasoning)
+typedef enum
+{
+  ING_PATTY,
+  ING_CHEESE,
+  ING_VEGGIES,
+  ING_BUNS,
+  NUM_INGREDIENTS
+} Ingredient_t;
+
 /*---------------------------- Module Functions ---------------------------*/
 static void EnterWelcomeState(void);
 static void EnterResultState(void);
@@ -193,6 +203,7 @@ static void SetAllLEDsOff(void);
 static void BuzzerOn(void);
 static void BuzzerOff(void);
 static void SetMainMessage(const char *pMessage);
+static void ShowIngredientPrompt(Ingredient_t Which);
 static void PostHeatSetpoint(uint16_t Setpoint);
 static void PostHeatGame(bool Start);
 static void PostHeatEvent(ES_EventType_t EventType, uint16_t Param);
@@ -203,6 +214,20 @@ static uint8_t MyPriority;
 static GameState_t CurrentState = InitPState;
 static uint8_t StrikeCount = 0;
 static char ResultMsg[RESULT_MSG_LEN];
+
+// Scrambled ingredient names, shown in order (one per stage entry, cycling
+// across games; index 0 is the plain reversed word). Each prompt is
+// "INSERT: <scramble>".
+#define NUM_SCRAMBLES 5
+static const char *const Scrambles[NUM_INGREDIENTS][NUM_SCRAMBLES] = {
+  {"YTTAP",   "TAPTY",   "ATTYP",   "PYTTA",   "TYPAT"},   // ING_PATTY
+  {"ESEEHC",  "HECESE",  "SEECHE",  "EECHSE",  "CEHESE"},  // ING_CHEESE
+  {"SEIGGEV", "GEVIGES", "VIGGEES", "EGGVIES", "SEGGIVE"}, // ING_VEGGIES
+  {"SNUB",    "NUBS",    "UBNS",    "SUBN",    "NSBU"}     // ING_BUNS
+};
+// Next scramble to show for each ingredient (starts at 0 on power-up)
+static uint8_t NextScramble[NUM_INGREDIENTS];
+static char PromptMsg[MS_MAX_MSG_LEN + 1];
 // ES_Timer_GetTime() value when each timer was last started (see
 // StartGameTimer / IsTimeoutFor)
 static uint16_t TimerStartTime[NUM_ES_TIMERS];
@@ -339,7 +364,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
         StartGameTimer(INACTIVITY_TIMER, INACTIVITY_TIME_MS);
         StartOverallGameTimer();
         PostHeatGame(true); // heat must stay off until cooking (setpoint 0)
-        SetMainMessage("YTTAP");
+        ShowIngredientPrompt(ING_PATTY);
         SetGameState(WaitingForPatty);
       }
     }
@@ -382,7 +407,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       {
         StartGameTimer(GENERAL_TIMER, SEASONING_TIME_MS);
         AddStrike();
-        SetMainMessage("Faster!");
+        SetMainMessage("SEASON FASTER!");
       }
       else if (ThisEvent.EventType == ES_SEASONING_DETECTED)   // T06 (switch flip)
       {
@@ -390,7 +415,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
         SetLED(CHEESE_LED, true);
         PostHeatSetpoint(HEAT_SETPOINT_CHEESE);
         StartGameTimer(GENERAL_TIMER, CHEESE_TIME_MS);
-        SetMainMessage("ESEEHC");
+        ShowIngredientPrompt(ING_CHEESE);
         SetGameState(AwaitingCheese);
       }
     }
@@ -410,7 +435,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
         SetLED(VEGGIES_LED, true);
         PostHeatSetpoint(HEAT_SETPOINT_VEGGIES);
         StartGameTimer(GENERAL_TIMER, VEGGIES_TIME_MS);
-        SetMainMessage("SEIGGEV");
+        ShowIngredientPrompt(ING_VEGGIES);
         SetGameState(AwaitingVeggies);
       }
     }
@@ -430,7 +455,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
         PostHeatSetpoint(0); // heat off from here on
         SetLED(BUNS_LED, true);
         StartGameTimer(GENERAL_TIMER, BUNS_TIME_MS);
-        SetMainMessage("SNUB");
+        ShowIngredientPrompt(ING_BUNS);
         SetGameState(AwaitingBuns);
       }
     }
@@ -790,6 +815,21 @@ static void SetMainMessage(const char *pMessage)
   // EventParam, so this is a direct function call instead of an event.
   LOG("MSG %s\r\n", (pMessage != NULL) ? pMessage : "");
   MS_SetMessage(pMessage);
+}
+
+// Stage entry for an ingredient (T01, T06, T08, T10): show the next
+// scramble for it as the main message. Called once per stage, so the same
+// scramble stays up through that stage's timeouts (strike self-transitions).
+static void ShowIngredientPrompt(Ingredient_t Which)
+{
+  if (Which >= NUM_INGREDIENTS)
+  {
+    return;
+  }
+  snprintf(PromptMsg, sizeof(PromptMsg), "INSERT: %s",
+           Scrambles[Which][NextScramble[Which]]);
+  NextScramble[Which] = (uint8_t)((NextScramble[Which] + 1) % NUM_SCRAMBLES);
+  SetMainMessage(PromptMsg);
 }
 
 // Heat setpoint for the stage that is starting, in knob counts
