@@ -69,7 +69,7 @@
 
 /*----------------------------- Module Defines ----------------------------*/
 // Framework timer tick is 1 ms (ES_Timer_RATE_1mS in main.c)
-#define MAIN_SCROLL_MS      400 // main message: ms per character (smaller = faster)
+#define MAIN_SCROLL_MS      300 // main message: ms per character (smaller = faster)
 #define HEAT_SCROLL_MS      150 // heat warning: faster so it can be read
                                 // within the override
 #define LOOP_GAP_CHARS        2 // blanks sent after the last character,

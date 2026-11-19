@@ -277,9 +277,14 @@ typedef enum
 
   /* Game <-> heat service */
   ES_INCREMENT_STRIKE,      /* heat service -> game: add a strike */
-  ES_HEAT_DETECTION_ENABLE, /* game -> heat: start heat checking */
-  ES_HEAT_DETECTION_DISABLE, /* game -> heat: stop heat checking (heat service
-                               then clears the display override itself) */
+  ES_HEAT_GAME_START,       /* game -> heat: game started (T01), heat checks
+                               run with setpoint 0 ("heat must be off") */
+  ES_HEAT_GAME_END,         /* game -> heat: Result or reset, heat checks stop
+                               (heat service clears the display override) */
+  ES_HEAT_DETECTION_ENABLE, /* game -> heat: cooking window starts (T03),
+                               setpoint becomes the cooking setpoint */
+  ES_HEAT_DETECTION_DISABLE, /* game -> heat: cooking window ends (T10),
+                               setpoint back to 0 */
   ES_HEAT_KNOB_MOVED,       /* heat -> game: player turned the knob (user
                                interaction; EventParam = knob counts) */
 
@@ -347,7 +352,7 @@ typedef enum
 #define TIMER4_RESP_FUNC PostHeatService   // HIGH_HEAT_TIMER
 #define TIMER5_RESP_FUNC PostMessageService // OVERRIDE_TIMER
 #define TIMER6_RESP_FUNC PostGameService   // OVERALL_GAME_TIMER
-#define TIMER7_RESP_FUNC TIMER_UNUSED
+#define TIMER7_RESP_FUNC PostGameService   // DISPENSE_DELAY_TIMER
 #define TIMER8_RESP_FUNC TIMER_UNUSED
 #define TIMER9_RESP_FUNC TIMER_UNUSED
 #define TIMER10_RESP_FUNC TIMER_UNUSED
@@ -372,7 +377,8 @@ typedef enum
 #define OVERRIDE_TIMER 5 // heat warning shown in place of the main message
 #define OVERALL_GAME_TIMER 6 // 1 s tick counting overall game time (servo + 90 s limit)
 // DEFINE ADDITIONAL TIMER SYMBOLIC NAMES HERE
-// Timers 7-12 are free. Positional servos hold their angle while the PWM
+#define DISPENSE_DELAY_TIMER 7 // Result: wait before dispensing the treat
+// Timers 8-12 are free. Positional servos hold their angle while the PWM
 // keeps running, so only the dispense sweep needs a servo timer.
 #define DISPENSE_SERVO_ACTUATION_TIMER 13
 #define BUZZER_ACTUATION_TIMER 14

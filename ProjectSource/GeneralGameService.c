@@ -24,6 +24,8 @@
                             active at a time, so the current state tells us
                             which step timed out.
    BUZZER_ACTUATION_TIMER - turns the buzzer off after each strike pulse.
+   DISPENSE_DELAY_TIMER   - started on Result entry; dispenses the treat
+                            DISPENSE_DELAY_MS (10 s) into the 30 s Result.
    INACTIVITY_TIMER       - restarted by every user-interaction event while a
                             game is in progress. If it expires (20 s with no
                             interaction), the game resets to Welcome.
@@ -117,6 +119,7 @@
 #define VEGGIES_TIME_MS     10000 // 10 seconds
 #define BUNS_TIME_MS        10000 // 10 seconds
 #define END_GAME_TIME_MS   30000 // 30 seconds
+#define DISPENSE_DELAY_MS  10000 // Result entry -> dispense (inside the 30 s)
 #define BUZZER_PULSE_MS      500 // 0.5 s beep per strike (matches the diagram)
 #define INACTIVITY_TIME_MS 20000
 
@@ -140,7 +143,8 @@
 // "#allowed strikes" in the result formula. TODO: final value not decided.
 #define ALLOWED_STRIKES 3
 
-#define RESULT_MSG_LEN 32
+// Room for the longest message the Message Service keeps (+ '\0')
+#define RESULT_MSG_LEN (MS_MAX_MSG_LEN + 1)
 
 /*------------------------------ Module Types -----------------------------*/
 typedef enum
@@ -189,7 +193,9 @@ static void SetAllLEDsOff(void);
 static void BuzzerOn(void);
 static void BuzzerOff(void);
 static void SetMainMessage(const char *pMessage);
-static void PostHeatDetection(bool Enable);
+static void PostHeatSetpoint(uint16_t Setpoint);
+static void PostHeatGame(bool Start);
+static void PostHeatEvent(ES_EventType_t EventType, uint16_t Param);
 
 /*---------------------------- Module Variables ---------------------------*/
 // with the introduction of Gen2, we need a module level Priority variable
@@ -332,6 +338,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
         StartGameTimer(GENERAL_TIMER, PATTY_TIME_MS);
         StartGameTimer(INACTIVITY_TIMER, INACTIVITY_TIME_MS);
         StartOverallGameTimer();
+        PostHeatGame(true); // heat must stay off until cooking (setpoint 0)
         SetMainMessage("YTTAP");
         SetGameState(WaitingForPatty);
       }
@@ -349,7 +356,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       {
         ES_Timer_StopTimer(GENERAL_TIMER);
         SetLED(PATTY_LED, false);
-        PostHeatDetection(true);
+        PostHeatSetpoint(HEAT_SETPOINT_COOKING);
         StartGameTimer(GENERAL_TIMER, COOKING_TIME_MS);
         SetMainMessage("COOK PATTY");
         SetGameState(Cooking);
@@ -381,6 +388,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       {
         ES_Timer_StopTimer(GENERAL_TIMER);
         SetLED(CHEESE_LED, true);
+        PostHeatSetpoint(HEAT_SETPOINT_CHEESE);
         StartGameTimer(GENERAL_TIMER, CHEESE_TIME_MS);
         SetMainMessage("ESEEHC");
         SetGameState(AwaitingCheese);
@@ -400,6 +408,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
         ES_Timer_StopTimer(GENERAL_TIMER);
         SetLED(CHEESE_LED, false);
         SetLED(VEGGIES_LED, true);
+        PostHeatSetpoint(HEAT_SETPOINT_VEGGIES);
         StartGameTimer(GENERAL_TIMER, VEGGIES_TIME_MS);
         SetMainMessage("SEIGGEV");
         SetGameState(AwaitingVeggies);
@@ -418,7 +427,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       {
         ES_Timer_StopTimer(GENERAL_TIMER);
         SetLED(VEGGIES_LED, false);
-        PostHeatDetection(false);
+        PostHeatSetpoint(0); // heat off from here on
         SetLED(BUNS_LED, true);
         StartGameTimer(GENERAL_TIMER, BUNS_TIME_MS);
         SetMainMessage("SNUB");
@@ -443,7 +452,13 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
 
     case Result:
     {
-      if (StepTimeout)   // T13
+      if (IsTimeoutFor(ThisEvent, DISPENSE_DELAY_TIMER))
+      {
+        // DISPENSE_DELAY_MS into Result: drop the treat. The score message
+        // stays up for the rest of Result.
+        DispenseTreat();
+      }
+      else if (StepTimeout)   // T13
       {
         ClearAllTimers();
         StrikeCount = 0;
@@ -498,19 +513,23 @@ static void EnterResultState(void)
 {
   ES_Timer_StopTimer(GENERAL_TIMER);
   SetAllLEDsOff();
-  PostHeatDetection(false);
+  PostHeatGame(false); // heat checks end (also ends any cooking window)
   ES_Timer_StopTimer(INACTIVITY_TIMER); // game is over, Result has its own timer
   StartGameTimer(GENERAL_TIMER, END_GAME_TIME_MS);
 
-  // Score = max(0, (allowed - actual) / allowed), shown as a percent
-  uint8_t Score = 0;
+  // Score = max(0, allowed - actual) out of allowed, shown as a fraction
+  unsigned int Score = 0;
   if (StrikeCount < ALLOWED_STRIKES)
   {
-    Score = (uint8_t)(((ALLOWED_STRIKES - StrikeCount) * 100u) / ALLOWED_STRIKES);
+    Score = (unsigned int)(ALLOWED_STRIKES - StrikeCount);
   }
-  snprintf(ResultMsg, sizeof(ResultMsg), "Your Patty was %u%%", Score);
+  snprintf(ResultMsg, sizeof(ResultMsg),
+           "KRABBY PATTY SCORE: %u/%u ENJOY YOUR TREAT!",
+           Score, (unsigned int)ALLOWED_STRIKES);
   SetMainMessage(ResultMsg);
-  DispenseTreat(); // every Result (finished or time limit)
+  // Every Result (finished or time limit) dispenses, but only after
+  // DISPENSE_DELAY_MS (handled in the Result state)
+  StartGameTimer(DISPENSE_DELAY_TIMER, DISPENSE_DELAY_MS);
   SetGameState(Result);
 }
 
@@ -610,6 +629,7 @@ static void ClearAllTimers(void)
   ES_Timer_StopTimer(GENERAL_TIMER);
   ES_Timer_StopTimer(INACTIVITY_TIMER);
   ES_Timer_StopTimer(BUZZER_ACTUATION_TIMER);
+  ES_Timer_StopTimer(DISPENSE_DELAY_TIMER); // no late dispense after a reset
   BuzzerOff(); // stopping the buzzer timer early would leave the buzzer on
 }
 
@@ -618,7 +638,7 @@ static void ResetGame(void)
 {
   ClearAllTimers();
   SetAllLEDsOff();
-  PostHeatDetection(false); // heat detection may be on (Cooking..Veggies)
+  PostHeatGame(false); // heat checks run for the whole game
   StrikeCount = 0;
   EnterWelcomeState();
 }
@@ -772,17 +792,36 @@ static void SetMainMessage(const char *pMessage)
   MS_SetMessage(pMessage);
 }
 
-// The heat service handles both, and on disable also clears any heat
-// warning on the display (MS_ClearHeatOverride) and parks its two servos
-static void PostHeatDetection(bool Enable)
+// Heat setpoint for the stage that is starting, in knob counts
+// (HEAT_SETPOINT_* in HeatService.h): T03 cooking, T06 cheese, T08
+// veggies. 0 at T10 = heat must be off.
+static void PostHeatSetpoint(uint16_t Setpoint)
+{
+  if (Setpoint > 0)
+  {
+    PostHeatEvent(ES_HEAT_DETECTION_ENABLE, Setpoint);
+  }
+  else
+  {
+    PostHeatEvent(ES_HEAT_DETECTION_DISABLE, 0);
+  }
+}
+
+// Heat checks for the whole game: true at T01, false on Result / reset.
+// On end the heat service also clears any heat warning on the display.
+static void PostHeatGame(bool Start)
+{
+  PostHeatEvent(Start ? ES_HEAT_GAME_START : ES_HEAT_GAME_END, 0);
+}
+
+static void PostHeatEvent(ES_EventType_t EventType, uint16_t Param)
 {
   ES_Event_t NewEvent;
-  NewEvent.EventType = Enable ? ES_HEAT_DETECTION_ENABLE
-                              : ES_HEAT_DETECTION_DISABLE;
-  NewEvent.EventParam = 0;
+  NewEvent.EventType = EventType;
+  NewEvent.EventParam = Param;
   if (!PostHeatService(NewEvent))
   {
-    DB_printf("PostHeatDetection: failed to post to HeatService\r\n");
+    DB_printf("PostHeatEvent: failed to post to HeatService\r\n");
   }
 }
 

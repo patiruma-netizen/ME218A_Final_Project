@@ -14,6 +14,14 @@
 
 #include "ES_Events.h"
 #include "ES_Port.h"                // needed for definition of REENTRANT
+
+// Per-stage cooking setpoints, in knob counts (0-1023 -> 0-180 deg on the
+// Setpoint dial). The game sends one with ES_HEAT_DETECTION_ENABLE
+// (EventParam) at each stage change; ES_HEAT_DETECTION_DISABLE = 0 (off).
+#define HEAT_SETPOINT_COOKING   739 // Cooking + Awaiting Seasoning, 130 deg
+#define HEAT_SETPOINT_CHEESE    512 // Awaiting Cheese,                90 deg
+#define HEAT_SETPOINT_VEGGIES   284 // Awaiting Veggies,               50 deg
+
 // Public Function Prototypes
 
 bool InitHeatService(uint8_t Priority);

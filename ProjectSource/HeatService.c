@@ -17,9 +17,15 @@
    - Too high for HH_TIME_MS -> strike, "Lower heat!"    (T06, repeats)
    - Goldilocks zone         -> no timer running, no penalty
 
-   The general game service turns this on and off with
-   ES_HEAT_DETECTION_ENABLE (T03 of the game diagram) and
-   ES_HEAT_DETECTION_DISABLE (T10 of the game diagram, or inactivity reset).
+   The general game service runs the checks for the whole game:
+     ES_HEAT_GAME_START (game T01)          Idle -> Goldilocks, setpoint 0
+     ES_HEAT_DETECTION_ENABLE (game T03)    setpoint -> cooking setpoint
+     ES_HEAT_DETECTION_DISABLE (game T10)   setpoint -> 0
+     ES_HEAT_GAME_END (Result or reset)     any state -> Idle
+   With setpoint 0 the heat must be off: knob above HEAT_OFF_BAND is
+   "too high", and HH_TIME_MS there gives a strike + "TURN OFF HEAT!".
+   The knob is sampled all the time, so the Current Temp dial follows it
+   even in Idle (no zones / strikes there).
 
  How temperature changes are detected
    There are no separate "temperature crossed a threshold" events. While
@@ -105,8 +111,9 @@
 // returns the setpoint (always Goldilocks: no strikes, no warnings).
 #define HEAT_KNOB_WIRED          1
 
-// The knob is only sampled while heat detection is enabled (Cooking ..
-// Awaiting Veggies); nothing below happens outside that.
+// The knob is sampled all the time so the Current Temp dial always follows
+// it. Zones, strikes, warnings and knob-interaction events only happen
+// while a game is running (ES_HEAT_GAME_START .. ES_HEAT_GAME_END).
 
 // Turning the knob counts as user interaction (ES_HEAT_KNOB_MOVED to the
 // game, which restarts its inactivity timer) once it moves this many
@@ -125,9 +132,17 @@
 // ADC_MAX_COUNT -> 180 deg (HeatLevelToAngle). A temperature label for
 // the dial faces can be chosen later without changing the code.
 //
-// Setpoint: GetDesiredSetpoint() is read on every sample so it can become
-// a profile later. For now it is constant: 512 counts = 90 deg.
-#define HEAT_SETPOINT_DEFAULT  512
+// Setpoint profile: 0 (off) -> per-stage cooking setpoints
+// (HEAT_SETPOINT_COOKING / _CHEESE / _VEGGIES in HeatService.h, sent by
+// the game) -> 0 (off). GetDesiredSetpoint() is read on every sample.
+// Setpoint outside the cooking window (game start .. patty, and after
+// veggies): heat must be off. With this setpoint the zones are
+// Goldilocks = knob <= HEAT_OFF_BAND, Too high = anything above
+// (Too low cannot happen).
+#define HEAT_SETPOINT_OFF        0
+// Knob counts that still count as "off" (30 ~ 3% / ~5 deg), so ADC noise
+// at the end stop never reads as "on"
+#define HEAT_OFF_BAND           30
 // Goldilocks zone = setpoint +/- this. TODO: tune (diagram says TBD).
 // 171 gives 341..683, i.e. the knob range split into thirds.
 #define HEAT_ZONE_HALF_WIDTH   171
@@ -188,7 +203,6 @@ static void ClearHeatOverride(void);
 static uint16_t GetDesiredSetpoint(void);
 static void UpdateSetpoint(bool Force);
 static void UpdateCurrentTemp(uint16_t Level, bool Force);
-static void ParkHeatServos(void);
 static uint16_t HeatLevelToAngle(uint16_t Level);
 static void PostServoAngle(ES_EventType_t ServoEvent, uint16_t Angle);
 
@@ -199,7 +213,11 @@ static HeatState_t CurrentState = HeatInitPState;
 // ES_Timer_GetTime() value when each timer was last started
 static uint16_t TimerStartTime[NUM_ES_TIMERS];
 // Setpoint in use (knob counts); the zone is centred on it
-static uint16_t DesiredSetpoint = HEAT_SETPOINT_DEFAULT;
+static uint16_t DesiredSetpoint = HEAT_SETPOINT_OFF;
+// Inside the cooking window (ES_HEAT_DETECTION_ENABLE .. _DISABLE)
+// Setpoint for the current cooking stage (from ES_HEAT_DETECTION_ENABLE),
+// HEAT_SETPOINT_OFF outside the cooking window
+static uint16_t CookingSetpoint = HEAT_SETPOINT_OFF;
 // Knob reading last sent to the Current Temp servo
 static uint16_t LastReportedLevel = 0;
 // Knob reading at the last ES_HEAT_KNOB_MOVED (or at enable)
@@ -259,39 +277,90 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
     return ReturnEvent;
   }
 
-  // Heat detection disabled: T07 / T08 / T09 are identical, so handle them
-  // once for every active state
-  if ((ThisEvent.EventType == ES_HEAT_DETECTION_DISABLE) &&
-      (CurrentState != HeatInitPState) && (CurrentState != HeatIdle))
+  bool GameActive = (CurrentState != HeatInitPState) &&
+                    (CurrentState != HeatIdle);
+
+  // Setpoint stage change (game T03 / T06 / T08: ENABLE with the stage's
+  // setpoint in EventParam; T10: DISABLE = off). The knob is re-read right
+  // away (below) so the zone states follow the new setpoint before any
+  // LH/HH timeout can act on the old one, and a LH/HH timer that is still
+  // running restarts, so every stage gives a full LH/HH time to adjust.
+  // Accepted in Idle too, so the stored setpoint is always right.
+  bool SetpointChanged = false;
+  if ((ThisEvent.EventType == ES_HEAT_DETECTION_ENABLE) ||
+      (ThisEvent.EventType == ES_HEAT_DETECTION_DISABLE))
   {
-    StopAllHeatTimers();  // stop + reset LH and HH, stop sampling
-    ClearHeatOverride();  // display diagram D07: heat detection disabled
-    ParkHeatServos();     // both heat dials to 0 deg while disabled
+    uint16_t NewSetpoint = (ThisEvent.EventType == ES_HEAT_DETECTION_ENABLE)
+                               ? ThisEvent.EventParam : HEAT_SETPOINT_OFF;
+    if (NewSetpoint > ADC_MAX_COUNT)
+    {
+      NewSetpoint = ADC_MAX_COUNT;
+    }
+    if (NewSetpoint != CookingSetpoint)
+    {
+      CookingSetpoint = NewSetpoint;
+      LOG("H sp %u\r\n", CookingSetpoint);
+      SetpointChanged = true;
+    }
+  }
+
+  // Game over (Result or reset): T07 / T08 / T09 are identical, so handle
+  // them once for every active state. The knob keeps being sampled, so the
+  // Current Temp dial keeps following it.
+  if ((ThisEvent.EventType == ES_HEAT_GAME_END) && GameActive)
+  {
+    ES_Timer_StopTimer(LOW_HEAT_TIMER);   // stop + reset LH and HH
+    ES_Timer_StopTimer(HIGH_HEAT_TIMER);
+    ClearHeatOverride();                  // display diagram D07
+    CookingSetpoint = HEAT_SETPOINT_OFF;
+    UpdateSetpoint(true);                 // Setpoint dial back to 0 deg
     SetHeatState(HeatIdle);
     return ReturnEvent;
   }
 
-  // While enabled (the sample timer only runs then), each sample timeout
-  // reads the knob once:
-  //   1. refresh the setpoint (moves the Setpoint dial if it changed)
-  //   2. move the Current Temp dial if the knob moved past the tolerance
-  //   3. tell the game if the player turned the knob (inactivity timer)
-  //   4. trace it to the UART (HEAT_KNOB_TRACE)
-  //   5. classify against the (new) setpoint; the zone drives the
+  // The knob is sampled all the time (from ES_INIT). Each sample:
+  //   1. moves the Current Temp dial if the knob moved past the tolerance
+  //      (always, even with no game running)
+  //   2. refreshes the setpoint (moves the Setpoint dial if it changed)
+  // and, only while a game is running:
+  //   3. tells the game if the player turned the knob (inactivity timer)
+  //   4. traces it to the UART (HEAT_KNOB_TRACE)
+  //   5. classifies against the (new) setpoint; the zone drives the
   //      threshold transitions (T02-T05, T10, T11) below
-  bool NewSample = IsTimeoutFor(ThisEvent, HEAT_POTENTIOMETER_TIMER) &&
-                   (CurrentState != HeatIdle) &&
-                   (CurrentState != HeatInitPState);
+  bool SampleTimeout = IsTimeoutFor(ThisEvent, HEAT_POTENTIOMETER_TIMER) &&
+                       (CurrentState != HeatInitPState);
+  bool NewSample = (SampleTimeout || SetpointChanged) && GameActive;
   HeatZone_t Zone = ZONE_GOLDILOCKS;
-  if (NewSample)
+  if (SampleTimeout)
   {
     StartHeatTimer(HEAT_POTENTIOMETER_TIMER, HEAT_SAMPLE_PERIOD_MS); // next sample
+  }
+  if (SampleTimeout || SetpointChanged)
+  {
     uint16_t Level = ReadHeatLevel();
-    UpdateSetpoint(false);
     UpdateCurrentTemp(Level, false);
-    CheckKnobInteraction(Level);
-    TraceHeatLevel(Level, false);
-    Zone = ClassifyHeat(Level);
+    UpdateSetpoint(false);
+    if (GameActive)
+    {
+      CheckKnobInteraction(Level);
+      TraceHeatLevel(Level, SetpointChanged);
+      Zone = ClassifyHeat(Level);
+    }
+  }
+
+  // Stage change: restart a LH/HH timer that is running, so the player
+  // gets the full time for the new setpoint. If the new zone moves the
+  // state (below), that transition stops / starts the timers as usual.
+  if (SetpointChanged && GameActive)
+  {
+    if (CurrentState == TempTooLow)
+    {
+      StartHeatTimer(LOW_HEAT_TIMER, LH_TIME_MS);
+    }
+    else if (CurrentState == TempTooHigh)
+    {
+      StartHeatTimer(HIGH_HEAT_TIMER, HH_TIME_MS);
+    }
   }
 
   switch (CurrentState)
@@ -301,7 +370,12 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
       if (ThisEvent.EventType == ES_INIT)
       {
         StopAllHeatTimers();
-        // Dials start at 0 deg: ServoService parks every servo at init
+        CookingSetpoint = HEAT_SETPOINT_OFF;
+        // Start sampling for good: the Current Temp dial always follows
+        // the knob, game or not. The Setpoint dial stays at 0 deg
+        // (ServoService parks every servo at init).
+        StartHeatTimer(HEAT_POTENTIOMETER_TIMER, HEAT_SAMPLE_PERIOD_MS);
+        UpdateCurrentTemp(ReadHeatLevel(), true);
         SetHeatState(HeatIdle);
       }
     }
@@ -309,22 +383,20 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
 
     case HeatIdle:
     {
-      if (ThisEvent.EventType == ES_HEAT_DETECTION_ENABLE)   // T00
+      if (ThisEvent.EventType == ES_HEAT_GAME_START)   // T00
       {
-        // "Initialize LH/HH timer": nothing to do, the durations are set
-        // each time a timer is started
-        StartHeatTimer(LOW_HEAT_TIMER, LH_TIME_MS);
-        StartHeatTimer(HEAT_POTENTIOMETER_TIMER, HEAT_SAMPLE_PERIOD_MS);
-        // Dials come alive now instead of waiting for the first sample
-        uint16_t Level = ReadHeatLevel();
+        // Setpoint is 0 until the cooking window (ES_HEAT_DETECTION_ENABLE).
+        // Start in Goldilocks with no timer running; the next sample
+        // (<= HEAT_SAMPLE_PERIOD_MS away) moves to Too high (T04, HH
+        // timer starts) if the knob is not off.
         UpdateSetpoint(true);
-        UpdateCurrentTemp(Level, true);
-        // Knob position at enable is the reference for "the player turned
-        // it" (no interaction event for where it already was), and the
-        // first POT line of this cooking phase
+        uint16_t Level = ReadHeatLevel();
+        // Knob position at game start is the reference for "the player
+        // turned it" (no interaction event for where it already was), and
+        // the first POT line of this game
         LastInteractionLevel = Level;
         TraceHeatLevel(Level, true);
-        SetHeatState(TempTooLow);
+        SetHeatState(Goldilocks);
       }
     }
     break;
@@ -374,7 +446,9 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
       {
         AddHeatStrike();
         StartHeatTimer(HIGH_HEAT_TIMER, HH_TIME_MS); // reset + start
-        RequestHeatOverride("Lower heat!");
+        // Setpoint 0 (outside the cooking window): the heat must be off
+        RequestHeatOverride((DesiredSetpoint == HEAT_SETPOINT_OFF)
+                                ? "TURN OFF HEAT!" : "Lower heat!");
       }
       else if (NewSample && (Zone == ZONE_LOW))   // T11 (wins over T05)
       {
@@ -556,6 +630,12 @@ static HeatZone_t ClassifyHeat(uint16_t Reading)
   // current state would have to cross, e.g. in TempTooLow require
   // Reading >= LowThreshold + HEAT_HYSTERESIS to count as Goldilocks.
   // That needs CurrentState, which is a module variable, so it is available.
+  if (DesiredSetpoint == HEAT_SETPOINT_OFF)
+  {
+    // Heat must be off: a narrow band at the bottom, not +/- half width
+    return (Reading <= HEAT_OFF_BAND) ? ZONE_GOLDILOCKS : ZONE_HIGH;
+  }
+
   int32_t LowThreshold = (int32_t)DesiredSetpoint - HEAT_ZONE_HALF_WIDTH;
   int32_t HighThreshold = (int32_t)DesiredSetpoint + HEAT_ZONE_HALF_WIDTH;
 
@@ -590,12 +670,12 @@ static void ClearHeatOverride(void)
 
 /*------------------------- Setpoint / Current Temp -----------------------*/
 
-// Setpoint the player should hold, in knob counts. Read on every sample,
-// so this is the place to add a profile later (e.g. vary with the time
-// since ES_HEAT_DETECTION_ENABLE).
+// Setpoint the player should hold, in knob counts. Read on every sample.
+// Profile: 0 before the cooking window, the current stage's setpoint
+// (sent by the game) during it, 0 after.
 static uint16_t GetDesiredSetpoint(void)
 {
-  return HEAT_SETPOINT_DEFAULT;
+  return CookingSetpoint;
 }
 
 // Store the desired setpoint; if it changed (or Force), move the Setpoint
@@ -621,13 +701,6 @@ static void UpdateCurrentTemp(uint16_t Level, bool Force)
     LastReportedLevel = Level;
     PostServoAngle(ES_SERVO_CURRENT_TEMP_SET, HeatLevelToAngle(Level));
   }
-}
-
-// Heat detection off: both heat dials to 0 deg
-static void ParkHeatServos(void)
-{
-  PostServoAngle(ES_SERVO_SETPOINT_SET, 0);
-  PostServoAngle(ES_SERVO_CURRENT_TEMP_SET, 0);
 }
 
 // Knob counts (0-ADC_MAX_COUNT) -> dial angle (0-180 deg), rounded.
