@@ -113,7 +113,7 @@
 // Framework timer tick is 1 ms (ES_Timer_RATE_1mS in main.c)
 // All durations are tentative (diagram page 3).
 #define PATTY_TIME_MS       10000 // 10 seconds
-#define COOKING_TIME_MS    20000 // 20 seconds
+#define COOKING_TIME_MS    15000 // 15 seconds
 #define SEASONING_TIME_MS   10000 // 10 seconds
 #define CHEESE_TIME_MS      10000 // 10 seconds
 #define VEGGIES_TIME_MS     10000 // 10 seconds
