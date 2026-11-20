@@ -115,4 +115,27 @@ Final Day Tasks:
     - Evaluate whether any of these potential side effects are actually harmful and decide whether to proceed
     - If you proceed, have Claude tell you  exactly what coding changes it had to make, why, and how that should impact the game play
     - 
-    -  
+
+
+Improvements to Game after final check:
+- Events that are not being looked for (wrong ingredient or seasoning should be penalized with a strike)
+- Increase overall game time to 90 
+- Within cooking zone have there be some fluctuation
+- Try to look for multiple seasoning inputs
+
+
+Improvements from User Play:
+- Users are not clear about when the game is done
+- Display prompt is kind of redundant with shape
+- Text needs to scroll even faster
+- Users need to know that the seasoning button is a button press & servos need a "don't touch"
+- We need to penalize users for inserting wrong item 
+    - shouldn't be able to insert the wrong item in the wrong opening
+    - shouldn't be allowed to insert at the wrong time
+- Heat shrink needs to be made cleaner
+- "Keep cooking" is kind of silly, if they finish early, have the heat randomly vary to keep the user interacting
+- "Cook Patty" state is a bit too long
+- Shouldn't allow users to insert bun without fully lowering heat
+- Users are launching tokens too far
+
+- Servo should reset 

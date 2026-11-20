@@ -25,7 +25,7 @@
                             which step timed out.
    BUZZER_ACTUATION_TIMER - turns the buzzer off after each strike pulse.
    DISPENSE_DELAY_TIMER   - started on Result entry; dispenses the treat
-                            DISPENSE_DELAY_MS (10 s) into the 30 s Result.
+                            DISPENSE_DELAY_MS (10 s) into the 20 s Result.
    INACTIVITY_TIMER       - restarted by every user-interaction event while a
                             game is in progress. If it expires (20 s with no
                             interaction), the game resets to Welcome.
@@ -35,13 +35,14 @@
                             GameElapsedMs. Starts on T01, keeps running
                             through Result, and is stopped and zeroed every
                             time the game enters Welcome (inactive there).
-                            - GAME_TIME_LIMIT_MS (90 s): a game still in
+                            - GAME_TIME_LIMIT_MS (60 s): a game still in
                               progress is forced into Result.
-                            - OVERALL_GAME_MAX_MS (120 s): full scale of the
+                            - OVERALL_GAME_MAX_MS (60 s): full scale of the
                               Timer_Servo (0 deg at start, 180 deg here);
                               the tick stops at this point.
-                            90 s play + 30 s Result = 120 s, so the servo
-                            reaches 180 deg as Result ends.
+                            Both are 60 s, so the servo is a "time left"
+                            dial: it reaches 180 deg when play time runs
+                            out and holds there through Result.
 
  Stale timeouts
    Stopping or restarting a timer does not remove an ES_TIMEOUT that is
@@ -113,20 +114,20 @@
 // Framework timer tick is 1 ms (ES_Timer_RATE_1mS in main.c)
 // All durations are tentative (diagram page 3).
 #define PATTY_TIME_MS       10000 // 10 seconds
-#define COOKING_TIME_MS    15000 // 15 seconds
+#define COOKING_TIME_MS    10000 // 10 seconds
 #define SEASONING_TIME_MS   10000 // 10 seconds
 #define CHEESE_TIME_MS      10000 // 10 seconds
 #define VEGGIES_TIME_MS     10000 // 10 seconds
 #define BUNS_TIME_MS        10000 // 10 seconds
-#define END_GAME_TIME_MS   30000 // 30 seconds
-#define DISPENSE_DELAY_MS  10000 // Result entry -> dispense (inside the 30 s)
+#define END_GAME_TIME_MS   20000 // 20 seconds
+#define DISPENSE_DELAY_MS  10000 // Result entry -> dispense (inside the 20 s)
 #define BUZZER_PULSE_MS      500 // 0.5 s beep per strike (matches the diagram)
 #define INACTIVITY_TIME_MS 20000
 
 // Overall game clock (OVERALL_GAME_TIMER). Both values may change; keep
 // them multiples of OVERALL_TICK_MS. uint32_t because they exceed 65535.
-#define OVERALL_GAME_MAX_MS  120000UL // Timer_Servo full scale (180 deg)
-#define GAME_TIME_LIMIT_MS    90000UL // force Result if still playing
+#define OVERALL_GAME_MAX_MS   60000UL // Timer_Servo full scale (180 deg)
+#define GAME_TIME_LIMIT_MS    60000UL // force Result if still playing
 #define OVERALL_TICK_MS        1000   // servo update / counting step
 // Timer_Servo calibration (pulse widths) lives in ServoService.c
 // A timeout that arrives sooner than this after its timer was (re)started
@@ -204,6 +205,10 @@ static void BuzzerOn(void);
 static void BuzzerOff(void);
 static void SetMainMessage(const char *pMessage);
 static void ShowIngredientPrompt(Ingredient_t Which);
+static void EnterCheeseStage(void);
+static void EnterVeggiesStage(void);
+static void EnterBunsStage(void);
+static void LatchEarlyIngredient(GameLED_t WhichLED);
 static void PostHeatSetpoint(uint16_t Setpoint);
 static void PostHeatGame(bool Start);
 static void PostHeatEvent(ES_EventType_t EventType, uint16_t Param);
@@ -228,6 +233,12 @@ static const char *const Scrambles[NUM_INGREDIENTS][NUM_SCRAMBLES] = {
 // Next scramble to show for each ingredient (starts at 0 on power-up)
 static uint8_t NextScramble[NUM_INGREDIENTS];
 static char PromptMsg[MS_MAX_MSG_LEN + 1];
+
+// Minimum stage time for Cheese / Veggies (reset on entering either):
+// StageTimerDone  - the step timer has run out at least once this stage
+// StageIngredientIn - the ingredient was detected before that (latched)
+static bool StageTimerDone = false;
+static bool StageIngredientIn = false;
 // ES_Timer_GetTime() value when each timer was last started (see
 // StartGameTimer / IsTimeoutFor)
 static uint16_t TimerStartTime[NUM_ES_TIMERS];
@@ -311,7 +322,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
     return ReturnEvent;
   }
 
-  // Overall game clock tick (servo, 90 s limit), the same in every state
+  // Overall game clock tick (servo, 60 s limit), the same in every state
   if (IsTimeoutFor(ThisEvent, OVERALL_GAME_TIMER))
   {
     HandleOverallGameTick();
@@ -411,52 +422,70 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       }
       else if (ThisEvent.EventType == ES_SEASONING_DETECTED)   // T06 (switch flip)
       {
-        ES_Timer_StopTimer(GENERAL_TIMER);
-        SetLED(CHEESE_LED, true);
-        PostHeatSetpoint(HEAT_SETPOINT_CHEESE);
-        StartGameTimer(GENERAL_TIMER, CHEESE_TIME_MS);
-        ShowIngredientPrompt(ING_CHEESE);
-        SetGameState(AwaitingCheese);
+        EnterCheeseStage();
       }
     }
     break;
 
+    // Cheese and Veggies are cooking stages (heat setpoint), so they last at
+    // least one full step timer: an ingredient detected before the first
+    // timeout is latched ("KEEP COOKING!") and the stage ends at that
+    // timeout, with no strike. Once the timer has run out (strike), a
+    // detection ends the stage right away, as before.
     case AwaitingCheese:
     {
-      if (StepTimeout)   // T07
+      if (StepTimeout)
       {
-        StartGameTimer(GENERAL_TIMER, CHEESE_TIME_MS);
-        AddStrike();
+        if (StageIngredientIn)   // T08: held the full time, move on
+        {
+          EnterVeggiesStage();
+        }
+        else   // T07: no cheese yet
+        {
+          StartGameTimer(GENERAL_TIMER, CHEESE_TIME_MS);
+          AddStrike();
+          StageTimerDone = true;
+        }
       }
-      else if (ThisEvent.EventType == ES_CHEESE_DETECTED)   // T08
+      else if (ThisEvent.EventType == ES_CHEESE_DETECTED)
       {
-        ES_Timer_StopTimer(GENERAL_TIMER);
-        SetLED(CHEESE_LED, false);
-        SetLED(VEGGIES_LED, true);
-        PostHeatSetpoint(HEAT_SETPOINT_VEGGIES);
-        StartGameTimer(GENERAL_TIMER, VEGGIES_TIME_MS);
-        ShowIngredientPrompt(ING_VEGGIES);
-        SetGameState(AwaitingVeggies);
+        if (StageTimerDone)   // T08: late, already waited the full time
+        {
+          EnterVeggiesStage();
+        }
+        else
+        {
+          LatchEarlyIngredient(CHEESE_LED);
+        }
       }
     }
     break;
 
     case AwaitingVeggies:
     {
-      if (StepTimeout)   // T09
+      if (StepTimeout)
       {
-        StartGameTimer(GENERAL_TIMER, VEGGIES_TIME_MS);
-        AddStrike();
+        if (StageIngredientIn)   // T10: held the full time, move on
+        {
+          EnterBunsStage();
+        }
+        else   // T09: no veggies yet
+        {
+          StartGameTimer(GENERAL_TIMER, VEGGIES_TIME_MS);
+          AddStrike();
+          StageTimerDone = true;
+        }
       }
-      else if (ThisEvent.EventType == ES_VEGGIES_DETECTED)   // T10
+      else if (ThisEvent.EventType == ES_VEGGIES_DETECTED)
       {
-        ES_Timer_StopTimer(GENERAL_TIMER);
-        SetLED(VEGGIES_LED, false);
-        PostHeatSetpoint(0); // heat off from here on
-        SetLED(BUNS_LED, true);
-        StartGameTimer(GENERAL_TIMER, BUNS_TIME_MS);
-        ShowIngredientPrompt(ING_BUNS);
-        SetGameState(AwaitingBuns);
+        if (StageTimerDone)   // T10: late, already waited the full time
+        {
+          EnterBunsStage();
+        }
+        else
+        {
+          LatchEarlyIngredient(VEGGIES_LED);
+        }
       }
     }
     break;
@@ -529,7 +558,61 @@ static void EnterWelcomeState(void)
   SetGameState(WelcomeState);
 }
 
-// T12 actions, also used when the 90 s game time limit hits mid-game.
+// T06: seasoning done, cheese stage starts (heat setpoint for cheese)
+static void EnterCheeseStage(void)
+{
+  ES_Timer_StopTimer(GENERAL_TIMER);
+  StageTimerDone = false;
+  StageIngredientIn = false;
+  SetLED(CHEESE_LED, true);
+  PostHeatSetpoint(HEAT_SETPOINT_CHEESE);
+  StartGameTimer(GENERAL_TIMER, CHEESE_TIME_MS);
+  ShowIngredientPrompt(ING_CHEESE);
+  SetGameState(AwaitingCheese);
+}
+
+// T08: cheese stage done, veggies stage starts (heat setpoint for veggies)
+static void EnterVeggiesStage(void)
+{
+  ES_Timer_StopTimer(GENERAL_TIMER);
+  StageTimerDone = false;
+  StageIngredientIn = false;
+  SetLED(CHEESE_LED, false);
+  SetLED(VEGGIES_LED, true);
+  PostHeatSetpoint(HEAT_SETPOINT_VEGGIES);
+  StartGameTimer(GENERAL_TIMER, VEGGIES_TIME_MS);
+  ShowIngredientPrompt(ING_VEGGIES);
+  SetGameState(AwaitingVeggies);
+}
+
+// T10: veggies stage done, buns stage starts (heat must be off)
+static void EnterBunsStage(void)
+{
+  ES_Timer_StopTimer(GENERAL_TIMER);
+  SetLED(VEGGIES_LED, false);
+  PostHeatSetpoint(0); // heat off from here on
+  SetLED(BUNS_LED, true);
+  StartGameTimer(GENERAL_TIMER, BUNS_TIME_MS);
+  ShowIngredientPrompt(ING_BUNS);
+  SetGameState(AwaitingBuns);
+}
+
+// Cheese / Veggies ingredient detected before the stage's first timeout:
+// remember it (repeats are ignored), turn its LED off, and tell the player
+// to keep holding the heat. The step timer keeps running; its timeout ends
+// the stage.
+static void LatchEarlyIngredient(GameLED_t WhichLED)
+{
+  if (StageIngredientIn)
+  {
+    return;
+  }
+  StageIngredientIn = true;
+  SetLED(WhichLED, false);
+  SetMainMessage("KEEP COOKING!");
+}
+
+// T12 actions, also used when the 60 s game time limit hits mid-game.
 // Turning everything off covers the time-limit case, where any step's
 // LED (and heat detection, Cooking..Veggies) may still be on; for T12
 // those are already off and repeating them is harmless.
@@ -549,12 +632,18 @@ static void EnterResultState(void)
     Score = (unsigned int)(ALLOWED_STRIKES - StrikeCount);
   }
   snprintf(ResultMsg, sizeof(ResultMsg),
-           "KRABBY PATTY SCORE: %u/%u ENJOY YOUR TREAT!",
+           (Score > 0) ? "KRABBY PATTY SCORE: %u/%u ENJOY YOUR TREAT!"
+                       : "KRABBY PATTY SCORE: %u/%u NO TREAT, TRY AGAIN!",
            Score, (unsigned int)ALLOWED_STRIKES);
   SetMainMessage(ResultMsg);
-  // Every Result (finished or time limit) dispenses, but only after
-  // DISPENSE_DELAY_MS (handled in the Result state)
-  StartGameTimer(DISPENSE_DELAY_TIMER, DISPENSE_DELAY_MS);
+  // A Result (finished or time limit) with a score above 0 dispenses, but
+  // only after DISPENSE_DELAY_MS (handled in the Result state). At 0 the
+  // delay timer never starts, so nothing dispenses; Result still lasts
+  // END_GAME_TIME_MS.
+  if (Score > 0)
+  {
+    StartGameTimer(DISPENSE_DELAY_TIMER, DISPENSE_DELAY_MS);
+  }
   SetGameState(Result);
 }
 
@@ -594,13 +683,14 @@ static void HandleOverallGameTick(void)
   else
   {
     // Restarted here, so each tick also includes the few ms it waited in
-    // the queue (well under a second of drift over a 120 s game).
+    // the queue (well under a second of drift over a 60 s game).
     StartGameTimer(OVERALL_GAME_TIMER, OVERALL_TICK_MS);
   }
   SetGameProgressServo(GameElapsedMs);
 
   // Time limit: end the game wherever it is. Result then runs its usual
-  // 30 s (T13), during which the clock keeps counting toward 120 s.
+  // 20 s (T13). Checked after the full-scale stop above, so it still fires
+  // when GAME_TIME_LIMIT_MS == OVERALL_GAME_MAX_MS.
   if ((GameElapsedMs >= GAME_TIME_LIMIT_MS) && IsGameInProgress())
   {
     DB_printf("Game time limit reached, going to Result\r\n");
@@ -609,7 +699,7 @@ static void HandleOverallGameTick(void)
 }
 
 // Timer_Servo: 0 deg at 0 ms, 180 deg at OVERALL_GAME_MAX_MS, linear in
-// between (1.5 deg per 1 s tick, rounded to whole degrees). ServoService
+// between (3 deg per 1 s tick, rounded to whole degrees). ServoService
 // turns the angle into a pulse width.
 static void SetGameProgressServo(uint32_t ElapsedMs)
 {
