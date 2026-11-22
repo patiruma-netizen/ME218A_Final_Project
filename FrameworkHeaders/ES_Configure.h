@@ -263,6 +263,8 @@ typedef enum
 
   /* Display (LEDService / MessageService) */
   ES_CHAR_ARRIVED,          /* EventParam = character to add to the display */
+  ES_COLUMN_ARRIVED,        /* smooth scroll: EventParam = character (low byte)
+                               | column 0-5 of it (high byte) */
   ES_DISPLAY_CHAR,          /* LEDService self-event: send the next row */
   ES_DISPLAY_DONE,          /* LEDService self-event: display update finished */
   ES_CLEAR_DISPLAY,         /* MessageService -> LEDService: blank the display */

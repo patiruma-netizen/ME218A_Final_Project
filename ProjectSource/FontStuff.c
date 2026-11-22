@@ -145,3 +145,27 @@ uint8_t getFontLine(unsigned char data, int line_num)
   }
   return (uint8_t)(pixels << 1); // leave bit 0 blank as the inter-character gap
 }
+
+/****************************************************************************
+ Function
+  getFontColumn
+
+ Parameters
+  unsigned char data: the ASCII character to look up
+  uint8_t col:        0 to FONT_GLYPH_COLS - 1 for the glyph columns (left to
+                      right); FONT_GLYPH_COLS up to FONT_CHAR_WIDTH - 1 is the
+                      blank gap after the character
+
+ Returns
+  uint8_t: the column's pixels, bit 0 = top row (the table's own format).
+  Gap columns and characters outside the table return 0 (blank).
+****************************************************************************/
+uint8_t getFontColumn(unsigned char data, uint8_t col)
+{
+  if ((data < FONT_FIRST_CHAR) || (data >= FONT_FIRST_CHAR + FONT_NUM_CHARS) ||
+      (col >= FONT_GLYPH_COLS))
+  {
+    return 0;
+  }
+  return font5x7[data - FONT_FIRST_CHAR][col];
+}

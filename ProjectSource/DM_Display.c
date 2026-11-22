@@ -229,6 +229,31 @@ void DM_AddChar2DisplayBuffer( unsigned char Char2Display)
 
 /****************************************************************************
  Function
+  DM_AddColumn2DisplayBuffer
+
+ Description
+  Copies one column of a character into bit 0 (the right-most column) of
+  each row. Sending columns 0..5 with a 1-column scroll before each builds
+  the same image as DM_AddChar2DisplayBuffer after a 6-column scroll.
+****************************************************************************/
+void DM_AddColumn2DisplayBuffer( unsigned char Char2Display, uint8_t WhichCol)
+{
+    uint8_t WhichRow;
+    uint8_t ColBits;
+    // show everything in upper case (same as DM_AddChar2DisplayBuffer)
+    if ((Char2Display >= 'a') && (Char2Display <= 'z'))
+    {
+        Char2Display = (unsigned char)(Char2Display - ('a' - 'A'));
+    }
+    ColBits = getFontColumn(Char2Display, WhichCol);
+    for (WhichRow = 0; WhichRow < NUM_ROWS_IN_FONT; WhichRow++)
+    {
+        DM_Display[WhichRow].FullRow |= (uint32_t)((ColBits >> WhichRow) & 0x01);
+    }
+}
+
+/****************************************************************************
+ Function
   DM_ClearDisplayBuffer
 
  Description

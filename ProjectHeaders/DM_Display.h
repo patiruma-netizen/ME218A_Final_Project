@@ -113,6 +113,23 @@ Example
    DM_AddChar2DisplayBuffer('A');
 ****************************************************************************/
 void DM_AddChar2DisplayBuffer( unsigned char Char2Display);
+/****************************************************************************
+ Function
+  DM_AddColumn2DisplayBuffer
+ Parameter
+  unsigned char: the character the column belongs to
+  uint8_t: which column of it, 0 (left) to FONT_CHAR_WIDTH - 1 (gap)
+ Returns
+  Nothing (void)
+ Description
+  Smooth scrolling: ORs one column of the character into the right-most
+  column of the frame buffer. Call DM_ScrollDisplayBuffer(1) first to make
+  room. Lowercase letters show as capitals, as in DM_AddChar2DisplayBuffer.
+Example
+   DM_ScrollDisplayBuffer(1);
+   DM_AddColumn2DisplayBuffer('A', 0);
+****************************************************************************/
+void DM_AddColumn2DisplayBuffer( unsigned char Char2Display, uint8_t WhichCol);
 
 /****************************************************************************
  Function

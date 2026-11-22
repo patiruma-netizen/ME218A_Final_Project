@@ -79,6 +79,9 @@
 // The LED Service that we post characters to
 #include "LEDService.h"
 
+// FONT_CHAR_WIDTH (columns per character, for smooth scrolling)
+#include "FontStuff.h"
+
 /*----------------------------- Module Defines ----------------------------*/
 // Framework timer tick is 1 ms (ES_Timer_RATE_1mS in main.c)
 #define MAIN_SCROLL_MS      150 // main message: ms per character (smaller = faster)
@@ -87,12 +90,38 @@
 #define LOOP_GAP_CHARS        2 // blanks sent after the last character,
                                 // before repeating
 
+// Smooth scrolling: 1 = move the text 1 column per step (FONT_CHAR_WIDTH
+// steps per character, each 1/FONT_CHAR_WIDTH of the per-character time,
+// so the reading speed is the same). 0 = jump 1 whole character per step
+// (the original behaviour). The speeds above stay in ms per CHARACTER
+// either way, so override durations do not change.
+#define SMOOTH_SCROLL         1
+
+#if SMOOTH_SCROLL
+#define STEPS_PER_CHAR       FONT_CHAR_WIDTH // 6 columns per character
+// Each step must be a whole number of 1 ms timer ticks
+#if ((MAIN_SCROLL_MS % FONT_CHAR_WIDTH) != 0) || \
+    ((OVERRIDE_SCROLL_MS % FONT_CHAR_WIDTH) != 0)
+#error "SMOOTH_SCROLL: MAIN_SCROLL_MS and OVERRIDE_SCROLL_MS must be multiples of FONT_CHAR_WIDTH (6)"
+#endif
+// About 5 ms per full redraw (8 rows x 64 bits at 100 kHz SPI); faster
+// steps than ~10 ms back up the LED Service and drop columns
+#if ((OVERRIDE_SCROLL_MS / FONT_CHAR_WIDTH) < 10) || \
+    ((MAIN_SCROLL_MS / FONT_CHAR_WIDTH) < 10)
+#error "SMOOTH_SCROLL: scroll speed faster than 10 ms per column"
+#endif
+#else
+#define STEPS_PER_CHAR       1
+#endif
+
 // Override lasts at least this long (diagram: 2 s, tentative) and at least
 // one full pass of the warning plus its gap (see OverrideDurationMs)
 #define MIN_OVERRIDE_MS    2000
 
-// Stale-timeout guard. Must stay well below the shortest timer started
-// here (OVERRIDE_SCROLL_MS).
+// Stale-timeout guard. Must stay below the shortest timer started here
+// (one scroll step: OVERRIDE_SCROLL_MS / STEPS_PER_CHAR = 20 ms smooth).
+// A stale timeout is already queued at the restart, so it arrives within a
+// few ms; a real one never sooner than one step.
 #define MIN_TIMEOUT_AGE_MS   10
 #define NUM_ES_TIMERS        16 // framework has timers 0-15
 
@@ -132,6 +161,8 @@ static size_t gameLen = 0;
 
 // Scroll position in the text being shown (by state)
 static size_t currStringIndex = 0; // index of the next character to send
+// Smooth scrolling: next column (0 .. STEPS_PER_CHAR-1) of that character
+static uint8_t currColIndex = 0;
 
 // When each timer was last started (ES_Timer_GetTime), for the stale guard
 static uint16_t TimerStartTime[NUM_ES_TIMERS];
@@ -460,23 +491,34 @@ ES_Event_t RunMessageService(ES_Event_t ThisEvent)
       {
         // sent the message and the gap after it, start over
         currStringIndex = 0;
+        currColIndex = 0;
       }
+
+      uint8_t ThisChar = (currStringIndex < TextLen)
+                             ? (uint8_t)pText[currStringIndex] // current character
+                             : (uint8_t)' ';                   // gap between repeats
 
       ES_Event_t NewEvent;
+#if SMOOTH_SCROLL
+      // One column per step; after the character's last column (its gap)
+      // move on to the next character
+      NewEvent.EventType = ES_COLUMN_ARRIVED;
+      NewEvent.EventParam = (uint16_t)(ThisChar | ((uint16_t)currColIndex << 8));
+      currColIndex++;
+      if (currColIndex >= STEPS_PER_CHAR)
+      {
+        currColIndex = 0;
+        currStringIndex++;
+      }
+#else
       NewEvent.EventType = ES_CHAR_ARRIVED;
-      if (currStringIndex < TextLen)
-      {
-        NewEvent.EventParam = (uint8_t)pText[currStringIndex]; // current character
-      }
-      else
-      {
-        NewEvent.EventParam = (uint8_t)' '; // gap between repeats
-      }
+      NewEvent.EventParam = ThisChar;
       currStringIndex++; // move to the next character for the next timeout
+#endif
 
-      // post the character to the LED Service
+      // post the character / column to the LED Service
       if (!PostLEDService(NewEvent)){
-        DB_printf("MessageService: failed to post ES_CHAR_ARRIVED\r\n");
+        DB_printf("MessageService: failed to post to LED Service\r\n");
       }
     }
     break;
@@ -525,6 +567,7 @@ static bool CopyMessage(char *pDest, size_t *pLen, const char *pSrc)
 static void ShowActiveMessage(void)
 {
   currStringIndex = 0;
+  currColIndex = 0;
 
   // Blank the display so the text starts on an empty screen
   ES_Event_t ClearEvent;
@@ -582,13 +625,19 @@ static void ShowHeatOverride(void)
 
 static uint16_t ActiveScrollPeriod(void)
 {
-  // both overrides scroll at OVERRIDE_SCROLL_MS, the main message slower
-  return (CurrentState == MS_MainMessage) ? MAIN_SCROLL_MS : OVERRIDE_SCROLL_MS;
+  // Time per scroll step: both overrides scroll at OVERRIDE_SCROLL_MS per
+  // character, the main message slower; with SMOOTH_SCROLL each character
+  // is STEPS_PER_CHAR steps (exact: checked by #error above)
+  return (uint16_t)(((CurrentState == MS_MainMessage) ? MAIN_SCROLL_MS
+                                                       : OVERRIDE_SCROLL_MS) /
+                    STEPS_PER_CHAR);
 }
 
 // Long enough to scroll the whole warning plus its gap once (the last
 // character is sent at the end of the pass), and never under
-// MIN_OVERRIDE_MS. "WRONG INGREDIENT" -> (16 + 2) * 120 = 2160 ms;
+// MIN_OVERRIDE_MS. OVERRIDE_SCROLL_MS is per CHARACTER in both scroll
+// modes (smooth: 6 steps x 1/6 of it each), so the same formula holds.
+// "WRONG INGREDIENT" -> (16 + 2) * 120 = 2160 ms;
 // "TOO SLOW!" -> (9 + 2) * 120 = 1320 -> 2000 ms.
 static uint16_t OverrideDurationMs(size_t TextLen)
 {

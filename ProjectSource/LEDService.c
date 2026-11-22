@@ -11,10 +11,13 @@
    (Idle / Updating) tracked by the UpdatingDisplay flag:
 
    Idle:
-     ES_CHAR_ARRIVED -> scroll the buffer 4 columns left (skipped for the
-                        first character), add the new character at the
-                        right-most position, send row 0, post
-                        ES_DISPLAY_CHAR to self, go to Updating
+     ES_CHAR_ARRIVED -> scroll the buffer FONT_CHAR_WIDTH (6) columns left
+                        (skipped for the first character), add the new
+                        character at the right-most position, send row 0,
+                        post ES_DISPLAY_CHAR to self, go to Updating
+     ES_COLUMN_ARRIVED -> (smooth scrolling) scroll 1 column left, add one
+                        column of a character at the right edge, then the
+                        same as ES_CHAR_ARRIVED
      ES_CLEAR_DISPLAY -> blank the buffer, treat the next character as the
                         first one again, send row 0, post ES_DISPLAY_CHAR
                         to self, go to Updating
@@ -189,6 +192,38 @@ ES_Event_t RunLEDService(ES_Event_t ThisEvent)
         // if the display is currently being updated, we can defer the event
         if (!ES_DeferEvent(DeferralQueue, ThisEvent)){
           // add debug statements if needed
+        }
+      }
+    }
+    break;
+    // Smooth scrolling (MessageService SMOOTH_SCROLL 1): shift the whole
+    // buffer 1 column left, add one column of a character at the right
+    // edge, then redraw exactly like ES_CHAR_ARRIVED. EventParam: low byte
+    // = character, high byte = its column (0 = left, FONT_CHAR_WIDTH-1 =
+    // gap). No first-letter special case: shifting a blank buffer is
+    // harmless, and the text slides in from the right edge.
+    case ES_COLUMN_ARRIVED:
+    {
+      if (!UpdatingDisplay)
+      {
+        DM_ScrollDisplayBuffer(1);
+        DM_AddColumn2DisplayBuffer((unsigned char)(ThisEvent.EventParam & 0xFF),
+                                   (uint8_t)(ThisEvent.EventParam >> 8));
+        if (!DM_TakeDisplayUpdateStep())
+        {
+          UpdatingDisplay = true;
+          ES_Event_t NewEvent;
+          NewEvent.EventType = ES_DISPLAY_CHAR;
+          NewEvent.EventParam = 0;
+          PostLEDService(NewEvent);
+        }
+      }
+      else
+      {
+        // previous redraw still going: hold this column until it finishes
+        if (!ES_DeferEvent(DeferralQueue, ThisEvent))
+        {
+          DB_printf("\rES_COLUMN_ARRIVED could not be deferred (deferral queue full)\r\n");
         }
       }
     }
