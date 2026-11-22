@@ -138,4 +138,14 @@ Improvements from User Play:
 - Shouldn't allow users to insert bun without fully lowering heat
 - Users are launching tokens too far
 
-- Servo should reset 
+- Servo should reset, when start button is pushed, don't start unless the temperature is 
+
+Final Touches: 
+- Speeding up the text
+- Penalizing wrong ingredient insertion
+- Adding display prompts for ingredient insertion timeouts 
+- Decreasing duration of cooking time to 7 seconds
+- Result message more clearly tells the user that the game is done
+- Force user to turn off heat before inserting buns with a new state between veggies and buns
+- Don't exit welcome state unless heat is at 0
+- Allowed strikes raised to 5

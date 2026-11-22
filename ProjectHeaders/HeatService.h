@@ -28,4 +28,9 @@ bool InitHeatService(uint8_t Priority);
 bool PostHeatService(ES_Event_t ThisEvent);
 ES_Event_t RunHeatService(ES_Event_t ThisEvent);
 
+// True if the knob has read "off" (<= HEAT_OFF_BAND) for the last
+// HEAT_OFF_CONFIRM_SAMPLES samples. Works with or without a game running
+// (the game checks it when start is pressed).
+bool HS_IsHeatOff(void);
+
 #endif /* HeatService_H */

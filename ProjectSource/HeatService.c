@@ -58,7 +58,8 @@
    - ReadHeatLevel(): check knob direction on hardware (HEAT_KNOB_REVERSED)
    - HEAT_ZONE_HALF_WIDTH: zone width is TBD in the diagram (placeholder)
    - GetDesiredSetpoint(): constant for now; add the setpoint profile here
-   - HEAT_HYSTERESIS: decide whether to use it (see ClassifyHeat)
+   - HEAT_HYSTERESIS: 12 counts on cooking setpoints (see ClassifyHeat);
+     tune on hardware
    - Temperature labels for the dials (count -> angle is fixed linear)
 
  Dials (ServoService.c)
@@ -143,21 +144,32 @@
 // Knob counts that still count as "off" (30 ~ 3% / ~5 deg), so ADC noise
 // at the end stop never reads as "on"
 #define HEAT_OFF_BAND           30
-// Goldilocks zone = setpoint +/- this. TODO: tune (diagram says TBD).
-// 171 gives 341..683, i.e. the knob range split into thirds.
-#define HEAT_ZONE_HALF_WIDTH   171
+// Consecutive samples at or below HEAT_OFF_BAND before the knob counts as
+// confirmed off (HS_IsHeatOff, ES_HEAT_OFF_CONFIRMED). 3 x 50 ms = 150 ms,
+// so a knob just swinging past 0 does not count.
+#define HEAT_OFF_CONFIRM_SAMPLES 3
+// Goldilocks zone = setpoint +/- this. 100 keeps the stages' OK bands
+// apart, so the knob must be turned at every stage change:
+//   Cooking 739: 639-839   Cheese 512: 412-612   Veggies 284: 184-384
+//   (gaps 27 and 28 counts; "off" is 0-30)
+// Must stay below half the setpoint spacing (227/2) minus HEAT_HYSTERESIS,
+// or neighbouring bands overlap again.
+#define HEAT_ZONE_HALF_WIDTH   100
 
 // Current Temp servo: only send a new angle when the knob has moved at
 // least this many counts since the last one sent (10 counts ~ 1.8 deg),
 // so ADC noise does not jitter the servo or flood ServoService's queue.
 #define CURRENT_TEMP_TOLERANCE  10
 
-// TODO: optional. ADC noise near a threshold can make the zone flip back
-// and forth (T02/T03 repeatedly), which restarts the LH/HH timer each time
-// and can hide a real penalty. A small band (e.g. 10-20 counts) that the
-// reading must clear before leaving the current zone prevents that.
+// Hysteresis (cooking setpoints only, see ClassifyHeat): to LEAVE the zone
+// the heat state is in, the reading must go this many counts past that
+// zone's edge. Stops ADC noise / a knob parked on an edge from flipping
+// the zone back and forth (which restarted the LH/HH timer each time and
+// could hide a penalty). 12 counts ~ 1.2% of full scale, ~2 deg on the
+// dial. Must stay below half the gap between neighbouring stages' OK
+// bands, or a stage change could leave the knob "OK" for the old setpoint.
 // 0 = no hysteresis (exactly the diagram).
-#define HEAT_HYSTERESIS        0
+#define HEAT_HYSTERESIS        12
 
 // Stale-timeout guard, same idea as GeneralGameService.c. Must stay well
 // below the shortest timer here (HEAT_SAMPLE_PERIOD_MS).
@@ -192,6 +204,7 @@ static void StopAllHeatTimers(void);
 static void AddHeatStrike(void);
 static void StartHeatTimer(uint8_t Num, uint16_t Duration);
 static bool IsTimeoutFor(ES_Event_t ThisEvent, uint8_t Num);
+static void CheckHeatOffConfirmed(void);
 
 // Skeletons (see TODOs)
 static uint16_t ReadHeatLevel(void);
@@ -222,6 +235,13 @@ static uint16_t CookingSetpoint = HEAT_SETPOINT_OFF;
 static uint16_t LastReportedLevel = 0;
 // Knob reading at the last ES_HEAT_KNOB_MOVED (or at enable)
 static uint16_t LastInteractionLevel = 0;
+// Consecutive samples with the knob off (capped at HEAT_OFF_CONFIRM_SAMPLES)
+static uint8_t OffSampleCount = 0;
+// ES_HEAT_OFF_CONFIRMED already posted for this heat-off phase. Reset on
+// game start and on every setpoint change. Until it is set, "too high"
+// strikes with setpoint 0 come without the "TURN OFF HEAT!" warning (the
+// game shows "TURN OFF HEAT" as its main message in that case).
+static bool HeatOffConfirmed = false;
 
 /*------------------------------ Module Code ------------------------------*/
 /****************************************************************************
@@ -301,6 +321,7 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
       CookingSetpoint = NewSetpoint;
       LOG("H sp %u\r\n", CookingSetpoint);
       SetpointChanged = true;
+      HeatOffConfirmed = false; // new phase: report "off" again if it applies
     }
   }
 
@@ -340,11 +361,25 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
     uint16_t Level = ReadHeatLevel();
     UpdateCurrentTemp(Level, false);
     UpdateSetpoint(false);
+    // "Off" filter: only real periodic samples count toward the
+    // HEAT_OFF_CONFIRM_SAMPLES in a row (a setpoint-change re-read does not)
+    if (SampleTimeout)
+    {
+      if (Level > HEAT_OFF_BAND)
+      {
+        OffSampleCount = 0;
+      }
+      else if (OffSampleCount < HEAT_OFF_CONFIRM_SAMPLES)
+      {
+        OffSampleCount++;
+      }
+    }
     if (GameActive)
     {
       CheckKnobInteraction(Level);
       TraceHeatLevel(Level, SetpointChanged);
       Zone = ClassifyHeat(Level);
+      CheckHeatOffConfirmed();
     }
   }
 
@@ -390,6 +425,7 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
         // (<= HEAT_SAMPLE_PERIOD_MS away) moves to Too high (T04, HH
         // timer starts) if the knob is not off.
         UpdateSetpoint(true);
+        HeatOffConfirmed = false; // first heat-off phase of this game
         uint16_t Level = ReadHeatLevel();
         // Knob position at game start is the reference for "the player
         // turned it" (no interaction event for where it already was), and
@@ -446,9 +482,18 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
       {
         AddHeatStrike();
         StartHeatTimer(HIGH_HEAT_TIMER, HH_TIME_MS); // reset + start
-        // Setpoint 0 (outside the cooking window): the heat must be off
-        RequestHeatOverride((DesiredSetpoint == HEAT_SETPOINT_OFF)
-                                ? "TURN OFF HEAT!" : "Lower heat!");
+        if (DesiredSetpoint != HEAT_SETPOINT_OFF)
+        {
+          RequestHeatOverride("Lower heat!");
+        }
+        else if (HeatOffConfirmed)
+        {
+          // Setpoint 0, and the knob was already off this phase (game
+          // start, or Awaiting Buns) but was turned back up
+          RequestHeatOverride("TURN OFF HEAT!");
+        }
+        // else setpoint 0 not yet reached (Awaiting Heat Off): strike only,
+        // the game's main message already says "TURN OFF HEAT"
       }
       else if (NewSample && (Zone == ZONE_LOW))   // T11 (wins over T05)
       {
@@ -559,6 +604,41 @@ static void AddHeatStrike(void)
   }
 }
 
+// Setpoint 0 and the knob confirmed off: tell the game, once per heat-off
+// phase (the game uses it to leave Awaiting Heat Off, and ignores it in
+// every other state). Called on each sample while a game is running.
+static void CheckHeatOffConfirmed(void)
+{
+  if ((DesiredSetpoint == HEAT_SETPOINT_OFF) && !HeatOffConfirmed &&
+      HS_IsHeatOff())
+  {
+    HeatOffConfirmed = true;
+    LOG("H off ok\r\n");
+    ES_Event_t OffEvent;
+    OffEvent.EventType = ES_HEAT_OFF_CONFIRMED;
+    OffEvent.EventParam = 0;
+    if (!PostGameService(OffEvent))
+    {
+      DB_printf("HeatService: failed to post ES_HEAT_OFF_CONFIRMED\r\n");
+    }
+  }
+}
+
+/****************************************************************************
+ Function
+     HS_IsHeatOff
+
+ Description
+     True if the last HEAT_OFF_CONFIRM_SAMPLES knob samples were all at or
+     below HEAT_OFF_BAND. Samples run all the time (from ES_INIT), so this
+     is valid in Welcome too. Direct call (reads a module variable), safe
+     because the framework runs one service at a time to completion.
+****************************************************************************/
+bool HS_IsHeatOff(void)
+{
+  return (OffSampleCount >= HEAT_OFF_CONFIRM_SAMPLES);
+}
+
 // Start (or restart) a timer and remember when (see IsTimeoutFor)
 static void StartHeatTimer(uint8_t Num, uint16_t Duration)
 {
@@ -623,27 +703,54 @@ static uint16_t ReadHeatLevel(void)
 }
 
 // Which zone a reading falls in: Goldilocks is DesiredSetpoint +/-
-// HEAT_ZONE_HALF_WIDTH, so the zone moves with a setpoint profile
+// HEAT_ZONE_HALF_WIDTH, so the zone moves with a setpoint profile.
+//
+// Hysteresis (cooking setpoints): the zone the heat state is currently in
+// is "sticky". The reading has to get HEAT_HYSTERESIS counts past that
+// zone's own edge before it can leave; once it does, the plain thresholds
+// decide which zone it is now in:
+//   Too low    stays low     until Reading >= Low  + H
+//   Goldilocks stays OK      while Low - H <= Reading <= High + H
+//   Too high   stays high    until Reading <= High - H
+// Setpoint 0 ("heat off") uses the plain <= HEAT_OFF_BAND test with no
+// hysteresis, so this zone always agrees with HS_IsHeatOff() (which has
+// its own 3-sample filter); otherwise the gate could open on a knob that
+// the zone logic still calls "too high".
 static HeatZone_t ClassifyHeat(uint16_t Reading)
 {
-  // TODO: if HEAT_HYSTERESIS > 0, widen the band around the threshold the
-  // current state would have to cross, e.g. in TempTooLow require
-  // Reading >= LowThreshold + HEAT_HYSTERESIS to count as Goldilocks.
-  // That needs CurrentState, which is a module variable, so it is available.
   if (DesiredSetpoint == HEAT_SETPOINT_OFF)
   {
     // Heat must be off: a narrow band at the bottom, not +/- half width
     return (Reading <= HEAT_OFF_BAND) ? ZONE_GOLDILOCKS : ZONE_HIGH;
   }
 
+  int32_t R = (int32_t)Reading;
   int32_t LowThreshold = (int32_t)DesiredSetpoint - HEAT_ZONE_HALF_WIDTH;
   int32_t HighThreshold = (int32_t)DesiredSetpoint + HEAT_ZONE_HALF_WIDTH;
 
-  if ((int32_t)Reading < LowThreshold)
+  // Stay in the current zone unless the reading cleared its edge by H
+  switch (CurrentState)
+  {
+    case TempTooLow:
+      if (R < LowThreshold + HEAT_HYSTERESIS) { return ZONE_LOW; }
+      break;
+    case Goldilocks:
+      if ((R >= LowThreshold - HEAT_HYSTERESIS) &&
+          (R <= HighThreshold + HEAT_HYSTERESIS)) { return ZONE_GOLDILOCKS; }
+      break;
+    case TempTooHigh:
+      if (R > HighThreshold - HEAT_HYSTERESIS) { return ZONE_HIGH; }
+      break;
+    default:
+      break; // Idle / init: no current zone, plain thresholds
+  }
+
+  // Left the current zone (or none): plain thresholds
+  if (R < LowThreshold)
   {
     return ZONE_LOW;
   }
-  else if ((int32_t)Reading > HighThreshold)
+  else if (R > HighThreshold)
   {
     return ZONE_HIGH;
   }

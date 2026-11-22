@@ -12,8 +12,14 @@
              -> Result -> Welcome
 
    Each ingredient step runs a timer. If the timer runs out before the
-   ingredient is detected, the player gets a strike, the buzzer pulses, and
-   the timer restarts (self-transition).
+   ingredient is detected, the player gets a strike, the buzzer pulses,
+   "TOO SLOW!" ("SEASON FASTER!" for seasoning) is shown as a game
+   override, and the timer restarts (self-transition).
+
+   Wrong ingredient: in any active step, an IR token the step is not
+   waiting for is a strike + "WRONG INGREDIENT" game override
+   (self-transition). The sensor whose token was just accepted is exempt
+   for TOKEN_GRACE_MS. The seasoning switch is not checked this way.
 
  Timer usage
    All framework timers post ES_TIMEOUT with EventParam = the timer number
@@ -114,7 +120,7 @@
 // Framework timer tick is 1 ms (ES_Timer_RATE_1mS in main.c)
 // All durations are tentative (diagram page 3).
 #define PATTY_TIME_MS       10000 // 10 seconds
-#define COOKING_TIME_MS    10000 // 10 seconds
+#define COOKING_TIME_MS    7000 //  seconds
 #define SEASONING_TIME_MS   10000 // 10 seconds
 #define CHEESE_TIME_MS      10000 // 10 seconds
 #define VEGGIES_TIME_MS     10000 // 10 seconds
@@ -137,12 +143,26 @@
 
 #define NUM_ES_TIMERS         16 // framework timers 0-15
 
+// After an expected token is accepted, more detections from that SAME
+// sensor are ignored for this long (no wrong-ingredient strike), so a
+// token wobbling in the beam after the stage change is not punished.
+#define TOKEN_GRACE_MS      1000
+
+// Game warnings (MessageService game override, shown over everything)
+#define MSG_WRONG_INGREDIENT "WRONG INGREDIENT"
+#define MSG_TOO_SLOW         "TOO SLOW!"
+#define MSG_SEASON_FASTER    "SEASON FASTER!"
+#define MSG_HEAT_OFF_FIRST   "HEAT OFF FIRST!" // bun during Awaiting Heat Off
+#define MSG_TURN_OFF_HEAT    "TURN OFF HEAT!"  // start pressed, knob not off
+// Main message while waiting for the knob to be turned off
+#define MSG_TURN_OFF_HEAT_MAIN "TURN OFF HEAT"
+
 // Buzzer PWM duty while sounding. The channel (BUZZER_CHANNEL) comes from
 // HardwareInit.h so it always matches the hardware setup.
 #define BUZZER_DUTY_ON     50 // 50 percent
 
 // "#allowed strikes" in the result formula. TODO: final value not decided.
-#define ALLOWED_STRIKES 3
+#define ALLOWED_STRIKES 5
 
 // Room for the longest message the Message Service keeps (+ '\0')
 #define RESULT_MSG_LEN (MS_MAX_MSG_LEN + 1)
@@ -157,6 +177,7 @@ typedef enum
   AwaitingSeasoning,
   AwaitingCheese,
   AwaitingVeggies,
+  AwaitingHeatOff,
   AwaitingBuns,
   Result
 } GameState_t;
@@ -196,6 +217,13 @@ static bool IsGameInProgress(void);
 static bool IsUserInteraction(ES_EventType_t EventType);
 static void StartGameTimer(uint8_t Num, uint16_t Duration);
 static bool IsTimeoutFor(ES_Event_t ThisEvent, uint8_t Num);
+static bool IsTokenEvent(ES_EventType_t EventType);
+static ES_EventType_t ExpectedTokenEvent(GameState_t State);
+static void StartTokenGrace(ES_EventType_t TokenEvent);
+static bool IsInTokenGrace(ES_EventType_t TokenEvent);
+static void ClearTokenGrace(void);
+static void ExpireTokenGrace(void);
+static void ShowGameWarning(const char *pMessage);
 
 // Hardware / other-service helpers (skeletons, see TODOs)
 static void SetGameState(GameState_t NewState);
@@ -207,6 +235,7 @@ static void SetMainMessage(const char *pMessage);
 static void ShowIngredientPrompt(Ingredient_t Which);
 static void EnterCheeseStage(void);
 static void EnterVeggiesStage(void);
+static void EnterHeatOffStage(void);
 static void EnterBunsStage(void);
 static void LatchEarlyIngredient(GameLED_t WhichLED);
 static void PostHeatSetpoint(uint16_t Setpoint);
@@ -247,6 +276,10 @@ static uint16_t TimerStartTime[NUM_ES_TIMERS];
 // started up to a second ago can still be queued when the clock stops.
 static uint32_t GameElapsedMs = 0;
 static bool OverallTimerActive = false;
+// Token grace period: the sensor whose token was last accepted
+// (ES_NO_EVENT = none) and when (ES_Timer_GetTime()).
+static ES_EventType_t GraceToken = ES_NO_EVENT;
+static uint16_t GraceStartTime = 0;
 
 /*------------------------------ Module Code ------------------------------*/
 /****************************************************************************
@@ -346,6 +379,36 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
     return ReturnEvent;
   }
 
+  // Wrong ingredient: an IR token event the current step is not waiting
+  // for is a strike in any active step (Cooking and Seasoning expect no
+  // token at all). Exception: the sensor whose token was just accepted
+  // (grace period). The expected token falls through to the state machine
+  // (repeats of it are ignored there).
+  if (IsGameInProgress() && IsTokenEvent(ThisEvent.EventType))
+  {
+    if (ThisEvent.EventType == ExpectedTokenEvent(CurrentState))
+    {
+      StartTokenGrace(ThisEvent.EventType);
+    }
+    else
+    {
+      if (IsInTokenGrace(ThisEvent.EventType))
+      {
+        LOG("TOK grace\r\n");
+      }
+      else
+      {
+        LOG("WRONG %d\r\n", ThisEvent.EventType);
+        AddStrike();
+        // A bun before the heat is off gets its own hint
+        ShowGameWarning(((CurrentState == AwaitingHeatOff) &&
+                         (ThisEvent.EventType == ES_BUN_DETECTED))
+                            ? MSG_HEAT_OFF_FIRST : MSG_WRONG_INGREDIENT);
+      }
+      return ReturnEvent;
+    }
+  }
+
   // From here on, only GENERAL_TIMER timeouts are meaningful
   bool StepTimeout = IsTimeoutFor(ThisEvent, GENERAL_TIMER);
 
@@ -368,8 +431,16 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
 
     case WelcomeState:
     {
-      if (ThisEvent.EventType == ES_START_PRESS)   // T01
+      if ((ThisEvent.EventType == ES_START_PRESS) && !HS_IsHeatOff())
       {
+        // Heat must be off before a game can start: warn, stay in Welcome
+        // (no strike, no buzzer: no game is running)
+        LOG("G start blocked, heat on\r\n");
+        ShowGameWarning(MSG_TURN_OFF_HEAT);
+      }
+      else if (ThisEvent.EventType == ES_START_PRESS)   // T01
+      {
+        MS_ClearGameOverride(); // drop a "TURN OFF HEAT!" from a blocked start
         SetLED(PATTY_LED, true);
         StartGameTimer(GENERAL_TIMER, PATTY_TIME_MS);
         StartGameTimer(INACTIVITY_TIMER, INACTIVITY_TIME_MS);
@@ -387,6 +458,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       {
         StartGameTimer(GENERAL_TIMER, PATTY_TIME_MS);
         AddStrike(); // Note this also takes care of the buzzer action
+        ShowGameWarning(MSG_TOO_SLOW);
       }
       else if (ThisEvent.EventType == ES_PATTY_DETECTED)   // T03
       {
@@ -418,7 +490,8 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       {
         StartGameTimer(GENERAL_TIMER, SEASONING_TIME_MS);
         AddStrike();
-        SetMainMessage("SEASON FASTER!");
+        // Temporary warning; "Season your patty" stays the main message
+        ShowGameWarning(MSG_SEASON_FASTER);
       }
       else if (ThisEvent.EventType == ES_SEASONING_DETECTED)   // T06 (switch flip)
       {
@@ -444,6 +517,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
         {
           StartGameTimer(GENERAL_TIMER, CHEESE_TIME_MS);
           AddStrike();
+          ShowGameWarning(MSG_TOO_SLOW);
           StageTimerDone = true;
         }
       }
@@ -467,12 +541,13 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       {
         if (StageIngredientIn)   // T10: held the full time, move on
         {
-          EnterBunsStage();
+          EnterHeatOffStage();
         }
         else   // T09: no veggies yet
         {
           StartGameTimer(GENERAL_TIMER, VEGGIES_TIME_MS);
           AddStrike();
+          ShowGameWarning(MSG_TOO_SLOW);
           StageTimerDone = true;
         }
       }
@@ -480,12 +555,25 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       {
         if (StageTimerDone)   // T10: late, already waited the full time
         {
-          EnterBunsStage();
+          EnterHeatOffStage();
         }
         else
         {
           LatchEarlyIngredient(VEGGIES_LED);
         }
+      }
+    }
+    break;
+
+    // Heat must be off before buns. No step timer: the heat service gives
+    // a strike every 5 s while the knob is up. Its ES_HEAT_OFF_CONFIRMED
+    // (knob off for 3 samples) opens the buns step; if the knob is already
+    // off this happens right away.
+    case AwaitingHeatOff:
+    {
+      if (ThisEvent.EventType == ES_HEAT_OFF_CONFIRMED)   // T14
+      {
+        EnterBunsStage();
       }
     }
     break;
@@ -496,6 +584,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       {
         StartGameTimer(GENERAL_TIMER, BUNS_TIME_MS);
         AddStrike();
+        ShowGameWarning(MSG_TOO_SLOW);
       }
       else if (ThisEvent.EventType == ES_BUN_DETECTED)   // T12
       {
@@ -540,7 +629,7 @@ static void SetGameState(GameState_t NewState)
   // Same order as GameState_t
   static const char *const StateName[] = {
     "init", "welcome", "wait patty", "cooking", "wait season",
-    "wait cheese", "wait veggies", "wait bun", "result"};
+    "wait cheese", "wait veggies", "wait heat off", "wait bun", "result"};
   if (NewState != CurrentState)
   {
     LOG("G %s\r\n", StateName[NewState]);
@@ -585,12 +674,21 @@ static void EnterVeggiesStage(void)
   SetGameState(AwaitingVeggies);
 }
 
-// T10: veggies stage done, buns stage starts (heat must be off)
-static void EnterBunsStage(void)
+// T10: veggies stage done. Setpoint 0 (heat off from here on); the buns
+// step waits until the heat service confirms the knob is off.
+static void EnterHeatOffStage(void)
 {
   ES_Timer_StopTimer(GENERAL_TIMER);
   SetLED(VEGGIES_LED, false);
-  PostHeatSetpoint(0); // heat off from here on
+  PostHeatSetpoint(0);
+  SetMainMessage(MSG_TURN_OFF_HEAT_MAIN);
+  SetGameState(AwaitingHeatOff);
+}
+
+// T14: heat confirmed off, buns stage starts
+static void EnterBunsStage(void)
+{
+  ES_Timer_StopTimer(GENERAL_TIMER); // not running; stop is harmless
   SetLED(BUNS_LED, true);
   StartGameTimer(GENERAL_TIMER, BUNS_TIME_MS);
   ShowIngredientPrompt(ING_BUNS);
@@ -621,6 +719,8 @@ static void EnterResultState(void)
 {
   ES_Timer_StopTimer(GENERAL_TIMER);
   SetAllLEDsOff();
+  MS_ClearGameOverride(); // no leftover warning over the score
+  ClearTokenGrace();
   PostHeatGame(false); // heat checks end (also ends any cooking window)
   ES_Timer_StopTimer(INACTIVITY_TIMER); // game is over, Result has its own timer
   StartGameTimer(GENERAL_TIMER, END_GAME_TIME_MS);
@@ -632,8 +732,8 @@ static void EnterResultState(void)
     Score = (unsigned int)(ALLOWED_STRIKES - StrikeCount);
   }
   snprintf(ResultMsg, sizeof(ResultMsg),
-           (Score > 0) ? "KRABBY PATTY SCORE: %u/%u ENJOY YOUR TREAT!"
-                       : "KRABBY PATTY SCORE: %u/%u NO TREAT, TRY AGAIN!",
+           (Score > 0) ? "DONE! KRABBY PATTY SCORE: %u/%u ENJOY YOUR TREAT!"
+                       : "DONE! KRABBY PATTY SCORE: %u/%u NO TREAT, TRY AGAIN!",
            Score, (unsigned int)ALLOWED_STRIKES);
   SetMainMessage(ResultMsg);
   // A Result (finished or time limit) with a score above 0 dispenses, but
@@ -672,6 +772,8 @@ static void HandleOverallGameTick(void)
   {
     return; // tick queued before the clock was stopped
   }
+
+  ExpireTokenGrace(); // see IsInTokenGrace (16-bit time wrap)
 
   GameElapsedMs += OVERALL_TICK_MS;
   if (GameElapsedMs >= OVERALL_GAME_MAX_MS)
@@ -753,6 +855,8 @@ static void ResetGame(void)
 {
   ClearAllTimers();
   SetAllLEDsOff();
+  MS_ClearGameOverride();
+  ClearTokenGrace();
   PostHeatGame(false); // heat checks run for the whole game
   StrikeCount = 0;
   EnterWelcomeState();
@@ -813,6 +917,71 @@ static bool IsTimeoutFor(ES_Event_t ThisEvent, uint8_t Num)
   }
   uint16_t Elapsed = (uint16_t)(ES_Timer_GetTime() - TimerStartTime[Num]);
   return (Elapsed >= MIN_TIMEOUT_AGE_MS);
+}
+
+/*------------------------- Wrong-ingredient helpers ----------------------*/
+
+// The four IR token sensors (the seasoning switch is not a token)
+static bool IsTokenEvent(ES_EventType_t EventType)
+{
+  return (EventType == ES_PATTY_DETECTED) || (EventType == ES_CHEESE_DETECTED) ||
+         (EventType == ES_VEGGIES_DETECTED) || (EventType == ES_BUN_DETECTED);
+}
+
+// The one token each step waits for. ES_NO_EVENT for steps that expect no
+// token (Cooking, Awaiting Seasoning) and for non-game states.
+static ES_EventType_t ExpectedTokenEvent(GameState_t State)
+{
+  switch (State)
+  {
+    case WaitingForPatty: return ES_PATTY_DETECTED;
+    case AwaitingCheese:  return ES_CHEESE_DETECTED;
+    case AwaitingVeggies: return ES_VEGGIES_DETECTED;
+    case AwaitingBuns:    return ES_BUN_DETECTED;
+    default:              return ES_NO_EVENT;
+  }
+}
+
+// An expected token was accepted: start its sensor's grace period
+static void StartTokenGrace(ES_EventType_t TokenEvent)
+{
+  GraceToken = TokenEvent;
+  GraceStartTime = ES_Timer_GetTime();
+}
+
+// True if TokenEvent is from the sensor accepted less than TOKEN_GRACE_MS
+// ago. ES_Timer_GetTime() is 16 bits and wraps every 65.5 s, so an old
+// grace could look new again; ExpireTokenGrace() on every 1 s game clock
+// tick clears it long before that.
+static bool IsInTokenGrace(ES_EventType_t TokenEvent)
+{
+  if ((GraceToken == ES_NO_EVENT) || (TokenEvent != GraceToken))
+  {
+    return false;
+  }
+  return ((uint16_t)(ES_Timer_GetTime() - GraceStartTime) < TOKEN_GRACE_MS);
+}
+
+static void ClearTokenGrace(void)
+{
+  GraceToken = ES_NO_EVENT;
+}
+
+// Forget a grace period that has run out
+static void ExpireTokenGrace(void)
+{
+  if ((GraceToken != ES_NO_EVENT) && !IsInTokenGrace(GraceToken))
+  {
+    ClearTokenGrace();
+  }
+}
+
+// Non-heat warning over everything (MessageService game override). The
+// main message underneath is unchanged and comes back afterwards.
+// MessageService traces it ("GOV <text>"), so no extra log line here.
+static void ShowGameWarning(const char *pMessage)
+{
+  MS_RequestGameOverride(pMessage);
 }
 
 /*----------------------- Hardware / service helpers ----------------------*/

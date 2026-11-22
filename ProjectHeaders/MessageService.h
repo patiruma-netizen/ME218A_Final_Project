@@ -15,7 +15,7 @@
 #include "ES_Port.h"                // needed for definition of REENTRANT
 
 // Longest main message MS_SetMessage keeps (longer ones are truncated)
-#define MS_MAX_MSG_LEN 48
+#define MS_MAX_MSG_LEN 56 // longest today: the 50-char "no treat" result
 
 // Public Function Prototypes
 
@@ -34,6 +34,16 @@ void MS_RequestHeatOverride(const char *pHeatMsg);
 // End the heat warning now and show the latest main message. No-op if no
 // override is showing.
 void MS_ClearHeatOverride(void);
+
+// Show a non-heat warning (e.g. "WRONG INGREDIENT") over everything for a
+// while (GAME_OVERRIDE_TIMER). The Heat Service cannot end it; a heat
+// warning requested meanwhile is held and shown afterwards. A repeat
+// request restarts the timer.
+void MS_RequestGameOverride(const char *pGameMsg);
+
+// End the game warning now (held heat warning, else the main message).
+// No-op if no game override is showing.
+void MS_ClearGameOverride(void);
 
 #endif /* MessageService_H */
 

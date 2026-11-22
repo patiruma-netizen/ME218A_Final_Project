@@ -63,7 +63,7 @@
 // the name of the run function
 #define SERV_1_RUN RunMessageService
 // How big should this services Queue be?
-#define SERV_1_QUEUE_SIZE 3
+#define SERV_1_QUEUE_SIZE 5 // MSG_TIMER, OVERRIDE_TIMER, GAME_OVERRIDE_TIMER can land together
 #endif
 
 /****************************************************************************/
@@ -287,6 +287,9 @@ typedef enum
                                setpoint back to 0 */
   ES_HEAT_KNOB_MOVED,       /* heat -> game: player turned the knob (user
                                interaction; EventParam = knob counts) */
+  ES_HEAT_OFF_CONFIRMED,    /* heat -> game: setpoint is 0 and the knob has
+                               read off for HEAT_OFF_CONFIRM_SAMPLES samples
+                               (posted once per heat-off phase) */
 
   /* -> ServoService (EventParam = angle in degrees, 0-180) */
   ES_SERVO_TIMER_SET,       /* game clock -> Timer_Servo */
@@ -353,7 +356,7 @@ typedef enum
 #define TIMER5_RESP_FUNC PostMessageService // OVERRIDE_TIMER
 #define TIMER6_RESP_FUNC PostGameService   // OVERALL_GAME_TIMER
 #define TIMER7_RESP_FUNC PostGameService   // DISPENSE_DELAY_TIMER
-#define TIMER8_RESP_FUNC TIMER_UNUSED
+#define TIMER8_RESP_FUNC PostMessageService // GAME_OVERRIDE_TIMER
 #define TIMER9_RESP_FUNC TIMER_UNUSED
 #define TIMER10_RESP_FUNC TIMER_UNUSED
 #define TIMER11_RESP_FUNC TIMER_UNUSED
@@ -378,6 +381,7 @@ typedef enum
 #define OVERALL_GAME_TIMER 6 // 1 s tick counting overall game time (servo + 90 s limit)
 // DEFINE ADDITIONAL TIMER SYMBOLIC NAMES HERE
 #define DISPENSE_DELAY_TIMER 7 // Result: wait before dispensing the treat
+#define GAME_OVERRIDE_TIMER 8 // non-heat warning (e.g. WRONG INGREDIENT) shown over everything
 // Timers 8-12 are free. Positional servos hold their angle while the PWM
 // keeps running, so only the dispense sweep needs a servo timer.
 #define DISPENSE_SERVO_ACTUATION_TIMER 13
