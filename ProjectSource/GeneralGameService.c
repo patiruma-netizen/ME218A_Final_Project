@@ -502,7 +502,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
 
     // Cheese and Veggies are cooking stages (heat setpoint), so they last at
     // least one full step timer: an ingredient detected before the first
-    // timeout is latched ("KEEP COOKING!") and the stage ends at that
+    // timeout is latched ("NICE! KEEP COOKING") and the stage ends at that
     // timeout, with no strike. Once the timer has run out (strike), a
     // detection ends the stage right away, as before.
     case AwaitingCheese:
@@ -707,7 +707,7 @@ static void LatchEarlyIngredient(GameLED_t WhichLED)
   }
   StageIngredientIn = true;
   SetLED(WhichLED, false);
-  SetMainMessage("KEEP COOKING!");
+  SetMainMessage("NICE! KEEP COOKING");
 }
 
 // T12 actions, also used when the 60 s game time limit hits mid-game.
