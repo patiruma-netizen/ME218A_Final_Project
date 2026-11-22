@@ -41,12 +41,12 @@
                             GameElapsedMs. Starts on T01, keeps running
                             through Result, and is stopped and zeroed every
                             time the game enters Welcome (inactive there).
-                            - GAME_TIME_LIMIT_MS (60 s): a game still in
+                            - GAME_TIME_LIMIT_MS (90 s): a game still in
                               progress is forced into Result.
-                            - OVERALL_GAME_MAX_MS (60 s): full scale of the
+                            - OVERALL_GAME_MAX_MS (90 s): full scale of the
                               Timer_Servo (0 deg at start, 180 deg here);
                               the tick stops at this point.
-                            Both are 60 s, so the servo is a "time left"
+                            Both are 90 s, so the servo is a "time left"
                             dial: it reaches 180 deg when play time runs
                             out and holds there through Result.
 
@@ -120,10 +120,10 @@
 // Framework timer tick is 1 ms (ES_Timer_RATE_1mS in main.c)
 // All durations are tentative (diagram page 3).
 #define PATTY_TIME_MS       10000 // 10 seconds
-#define COOKING_TIME_MS    7000 //  seconds
+#define COOKING_TIME_MS    20000 // 20 seconds: hit the zone, then free play
 #define SEASONING_TIME_MS   10000 // 10 seconds
-#define CHEESE_TIME_MS      10000 // 10 seconds
-#define VEGGIES_TIME_MS     10000 // 10 seconds
+#define CHEESE_TIME_MS      12000 // 12 seconds
+#define VEGGIES_TIME_MS     12000 // 12 seconds
 #define BUNS_TIME_MS        10000 // 10 seconds
 #define END_GAME_TIME_MS   20000 // 20 seconds
 #define DISPENSE_DELAY_MS  10000 // Result entry -> dispense (inside the 20 s)
@@ -132,8 +132,8 @@
 
 // Overall game clock (OVERALL_GAME_TIMER). Both values may change; keep
 // them multiples of OVERALL_TICK_MS. uint32_t because they exceed 65535.
-#define OVERALL_GAME_MAX_MS   60000UL // Timer_Servo full scale (180 deg)
-#define GAME_TIME_LIMIT_MS    60000UL // force Result if still playing
+#define OVERALL_GAME_MAX_MS   90000UL // Timer_Servo full scale (180 deg)
+#define GAME_TIME_LIMIT_MS    90000UL // force Result if still playing
 #define OVERALL_TICK_MS        1000   // servo update / counting step
 // Timer_Servo calibration (pulse widths) lives in ServoService.c
 // A timeout that arrives sooner than this after its timer was (re)started
@@ -154,6 +154,9 @@
 #define MSG_SEASON_FASTER    "SEASON FASTER!"
 #define MSG_HEAT_OFF_FIRST   "HEAT OFF FIRST!" // bun during Awaiting Heat Off
 #define MSG_TURN_OFF_HEAT    "TURN OFF HEAT!"  // start pressed, knob not off
+// Cooking: before / after the knob reaches the zone
+#define MSG_COOK_PATTY       "COOK PATTY"
+#define MSG_FOLLOW_DIAL      "FOLLOW THE DIAL"
 // Main message while waiting for the knob to be turned off
 #define MSG_TURN_OFF_HEAT_MAIN "TURN OFF HEAT"
 
@@ -355,7 +358,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
     return ReturnEvent;
   }
 
-  // Overall game clock tick (servo, 60 s limit), the same in every state
+  // Overall game clock tick (servo, 90 s limit), the same in every state
   if (IsTimeoutFor(ThisEvent, OVERALL_GAME_TIMER))
   {
     HandleOverallGameTick();
@@ -464,22 +467,33 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       {
         ES_Timer_StopTimer(GENERAL_TIMER);
         SetLED(PATTY_LED, false);
-        PostHeatSetpoint(HEAT_SETPOINT_COOKING);
+        // Cooking challenge: hit the cooking zone (normal heat strikes
+        // until then), then free play with a random target, no strikes
+        PostHeatEvent(ES_HEAT_COOK_START, HEAT_SETPOINT_COOKING);
         StartGameTimer(GENERAL_TIMER, COOKING_TIME_MS);
-        SetMainMessage("COOK PATTY");
+        SetMainMessage(MSG_COOK_PATTY);
         SetGameState(Cooking);
       }
     }
     break;
 
+    // Always COOKING_TIME_MS long. The heat service runs the challenge and
+    // tells us when the knob reached the zone (ES_HEAT_COOK_HIT).
     case Cooking:
     {
       if (StepTimeout)   // T04
       {
         ES_Timer_StopTimer(GENERAL_TIMER);
+        // Back to the fixed cooking setpoint with normal heat rules for
+        // seasoning (also ends free play in the heat service)
+        PostHeatSetpoint(HEAT_SETPOINT_COOKING);
         StartGameTimer(GENERAL_TIMER, SEASONING_TIME_MS);
         SetMainMessage("Season your patty");
         SetGameState(AwaitingSeasoning);
+      }
+      else if (ThisEvent.EventType == ES_HEAT_COOK_HIT)
+      {
+        SetMainMessage(MSG_FOLLOW_DIAL);
       }
     }
     break;
@@ -502,7 +516,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
 
     // Cheese and Veggies are cooking stages (heat setpoint), so they last at
     // least one full step timer: an ingredient detected before the first
-    // timeout is latched ("NICE! KEEP COOKING") and the stage ends at that
+    // timeout is latched ("NICE! LET IT COOK!") and the stage ends at that
     // timeout, with no strike. Once the timer has run out (strike), a
     // detection ends the stage right away, as before.
     case AwaitingCheese:
@@ -707,10 +721,10 @@ static void LatchEarlyIngredient(GameLED_t WhichLED)
   }
   StageIngredientIn = true;
   SetLED(WhichLED, false);
-  SetMainMessage("NICE! KEEP COOKING");
+  SetMainMessage("NICE! LET IT COOK!");
 }
 
-// T12 actions, also used when the 60 s game time limit hits mid-game.
+// T12 actions, also used when the 90 s game time limit hits mid-game.
 // Turning everything off covers the time-limit case, where any step's
 // LED (and heat detection, Cooking..Veggies) may still be on; for T12
 // those are already off and repeating them is harmless.
@@ -785,7 +799,7 @@ static void HandleOverallGameTick(void)
   else
   {
     // Restarted here, so each tick also includes the few ms it waited in
-    // the queue (well under a second of drift over a 60 s game).
+    // the queue (well under a second of drift over a 90 s game).
     StartGameTimer(OVERALL_GAME_TIMER, OVERALL_TICK_MS);
   }
   SetGameProgressServo(GameElapsedMs);
@@ -801,7 +815,7 @@ static void HandleOverallGameTick(void)
 }
 
 // Timer_Servo: 0 deg at 0 ms, 180 deg at OVERALL_GAME_MAX_MS, linear in
-// between (3 deg per 1 s tick, rounded to whole degrees). ServoService
+// between (2 deg per 1 s tick at 90 s, rounded to whole degrees). ServoService
 // turns the angle into a pulse width.
 static void SetGameProgressServo(uint32_t ElapsedMs)
 {

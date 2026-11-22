@@ -289,6 +289,12 @@ typedef enum
                                setpoint back to 0 */
   ES_HEAT_KNOB_MOVED,       /* heat -> game: player turned the knob (user
                                interaction; EventParam = knob counts) */
+  ES_HEAT_COOK_START,       /* game -> heat: cooking starts (T03); like
+                               ENABLE (EventParam = setpoint) but runs the
+                               cooking challenge: hit the zone, then free
+                               play with a random target, no strikes */
+  ES_HEAT_COOK_HIT,         /* heat -> game: knob reached the cooking zone,
+                               free play started */
   ES_HEAT_OFF_CONFIRMED,    /* heat -> game: setpoint is 0 and the knob has
                                read off for HEAT_OFF_CONFIRM_SAMPLES samples
                                (posted once per heat-off phase) */

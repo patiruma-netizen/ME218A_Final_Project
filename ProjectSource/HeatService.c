@@ -22,6 +22,13 @@
      ES_HEAT_DETECTION_ENABLE (game T03)    setpoint -> cooking setpoint
      ES_HEAT_DETECTION_DISABLE (game T10)   setpoint -> 0
      ES_HEAT_GAME_END (Result or reset)     any state -> Idle
+     ES_HEAT_COOK_START (game T03)          cooking challenge, see below
+   Cooking challenge: like ENABLE with the cooking setpoint, normal rules
+   ("hit" phase) until the knob is in the zone for COOK_HIT_SAMPLES samples.
+   Then "follow" (free play): ES_HEAT_COOK_HIT to the game, and the target
+   jumps to a random value every 3 s (Setpoint dial shows it) with no
+   zones, timers, strikes or warnings. The next ENABLE / DISABLE (game T04)
+   ends it and the normal rules continue.
    With setpoint 0 the heat must be off: knob above HEAT_OFF_BAND is
    "too high", and HH_TIME_MS there gives a strike + "TURN OFF HEAT!".
    The knob is sampled all the time, so the Current Temp dial follows it
@@ -148,6 +155,18 @@
 // confirmed off (HS_IsHeatOff, ES_HEAT_OFF_CONFIRMED). 3 x 50 ms = 150 ms,
 // so a knob just swinging past 0 does not count.
 #define HEAT_OFF_CONFIRM_SAMPLES 3
+
+// Cooking challenge (ES_HEAT_COOK_START). Phase "hit": the knob must be in
+// the zone for this many samples in a row (3 x 50 ms = 150 ms).
+#define COOK_HIT_SAMPLES         3
+// Phase "follow" (free play): a new random target every this many samples
+// (60 x 50 ms = 3 s), anywhere in COOK_TARGET_MIN..MAX, at least
+// COOK_MIN_JUMP away from the previous one (150 counts ~ 26 deg on the
+// Setpoint dial). MIN keeps the target's OK band clear of "off" (0-30).
+#define COOK_JUMP_SAMPLES       60
+#define COOK_TARGET_MIN        140
+#define COOK_TARGET_MAX        920
+#define COOK_MIN_JUMP          150
 // Goldilocks zone = setpoint +/- this. 100 keeps the stages' OK bands
 // apart, so the knob must be turned at every stage change:
 //   Cooking 739: 639-839   Cheese 512: 412-612   Veggies 284: 184-384
@@ -205,6 +224,10 @@ static void AddHeatStrike(void);
 static void StartHeatTimer(uint8_t Num, uint16_t Duration);
 static bool IsTimeoutFor(ES_Event_t ThisEvent, uint8_t Num);
 static void CheckHeatOffConfirmed(void);
+static void EnterCookFollow(void);
+static uint16_t NextCookTarget(uint16_t Previous);
+static void SeedRandom(void);
+static uint32_t NextRandom(void);
 
 // Skeletons (see TODOs)
 static uint16_t ReadHeatLevel(void);
@@ -242,6 +265,19 @@ static uint8_t OffSampleCount = 0;
 // strikes with setpoint 0 come without the "TURN OFF HEAT!" warning (the
 // game shows "TURN OFF HEAT" as its main message in that case).
 static bool HeatOffConfirmed = false;
+
+// Cooking challenge (ES_HEAT_COOK_START .. next ENABLE / DISABLE / end)
+typedef enum
+{
+  COOK_OFF,    // not cooking: normal rules (setpoint from the game)
+  COOK_HIT,    // cooking, knob not yet in the zone: normal rules
+  COOK_FOLLOW  // free play: random target, no strikes or warnings
+} CookPhase_t;
+static CookPhase_t CookPhase = COOK_OFF;
+static uint8_t CookHitCount = 0;        // samples in a row in the zone
+static uint16_t FollowSetpoint = 0;     // current random target
+static uint8_t FollowSampleCount = 0;   // samples since the last jump
+static uint32_t RandState = 0x2545F491; // xorshift32 state, never 0
 
 /*------------------------------ Module Code ------------------------------*/
 /****************************************************************************
@@ -306,23 +342,41 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
   // LH/HH timeout can act on the old one, and a LH/HH timer that is still
   // running restarts, so every stage gives a full LH/HH time to adjust.
   // Accepted in Idle too, so the stored setpoint is always right.
-  bool SetpointChanged = false;
+  // ES_HEAT_COOK_START (game T03) is the same as ENABLE, but starts the
+  // cooking challenge: phase "hit" (normal rules until the knob is in the
+  // zone for COOK_HIT_SAMPLES samples), then phase "follow" (random target,
+  // no strikes; see EnterCookFollow). Any ENABLE / DISABLE ends it.
+  uint16_t OldDesired = GetDesiredSetpoint();
   if ((ThisEvent.EventType == ES_HEAT_DETECTION_ENABLE) ||
-      (ThisEvent.EventType == ES_HEAT_DETECTION_DISABLE))
+      (ThisEvent.EventType == ES_HEAT_DETECTION_DISABLE) ||
+      (ThisEvent.EventType == ES_HEAT_COOK_START))
   {
-    uint16_t NewSetpoint = (ThisEvent.EventType == ES_HEAT_DETECTION_ENABLE)
-                               ? ThisEvent.EventParam : HEAT_SETPOINT_OFF;
+    uint16_t NewSetpoint = (ThisEvent.EventType == ES_HEAT_DETECTION_DISABLE)
+                               ? HEAT_SETPOINT_OFF : ThisEvent.EventParam;
     if (NewSetpoint > ADC_MAX_COUNT)
     {
       NewSetpoint = ADC_MAX_COUNT;
     }
-    if (NewSetpoint != CookingSetpoint)
+    CookingSetpoint = NewSetpoint;
+    if (ThisEvent.EventType == ES_HEAT_COOK_START)
     {
-      CookingSetpoint = NewSetpoint;
-      LOG("H sp %u\r\n", CookingSetpoint);
-      SetpointChanged = true;
-      HeatOffConfirmed = false; // new phase: report "off" again if it applies
+      CookPhase = COOK_HIT;
+      CookHitCount = 0;
+      LOG("H cook hit\r\n");
     }
+    else
+    {
+      CookPhase = COOK_OFF; // leaving free play goes back to normal rules
+    }
+  }
+  // Compared on the setpoint actually in use, so leaving free play (random
+  // target -> fixed setpoint) counts as a change even if CookingSetpoint
+  // itself did not change
+  bool SetpointChanged = (GetDesiredSetpoint() != OldDesired);
+  if (SetpointChanged)
+  {
+    LOG("H sp %u\r\n", GetDesiredSetpoint());
+    HeatOffConfirmed = false; // new phase: report "off" again if it applies
   }
 
   // Game over (Result or reset): T07 / T08 / T09 are identical, so handle
@@ -334,6 +388,7 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
     ES_Timer_StopTimer(HIGH_HEAT_TIMER);
     ClearHeatOverride();                  // display diagram D07
     CookingSetpoint = HEAT_SETPOINT_OFF;
+    CookPhase = COOK_OFF;
     UpdateSetpoint(true);                 // Setpoint dial back to 0 deg
     SetHeatState(HeatIdle);
     return ReturnEvent;
@@ -355,6 +410,16 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
   if (SampleTimeout)
   {
     StartHeatTimer(HEAT_POTENTIOMETER_TIMER, HEAT_SAMPLE_PERIOD_MS); // next sample
+  }
+  // Free play: a new random target every COOK_JUMP_SAMPLES samples. Done
+  // before the sample is handled, so UpdateSetpoint() below moves the
+  // Setpoint dial on this same sample.
+  if (SampleTimeout && GameActive && (CookPhase == COOK_FOLLOW) &&
+      (++FollowSampleCount >= COOK_JUMP_SAMPLES))
+  {
+    FollowSampleCount = 0;
+    FollowSetpoint = NextCookTarget(FollowSetpoint);
+    LOG("H tgt %u\r\n", FollowSetpoint);
   }
   if (SampleTimeout || SetpointChanged)
   {
@@ -381,6 +446,25 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
       Zone = ClassifyHeat(Level);
       CheckHeatOffConfirmed();
     }
+  }
+
+  // Cooking challenge, phase "hit": the knob must be in the zone for
+  // COOK_HIT_SAMPLES periodic samples in a row (normal strikes and warnings
+  // until then). Then free play starts.
+  if ((CookPhase == COOK_HIT) && SampleTimeout && GameActive)
+  {
+    CookHitCount = (Zone == ZONE_GOLDILOCKS) ? (uint8_t)(CookHitCount + 1) : 0;
+    if (CookHitCount >= COOK_HIT_SAMPLES)
+    {
+      EnterCookFollow();
+    }
+  }
+  // Free play: no zones, no LH/HH timers, no strikes, no warnings. The
+  // state stays Goldilocks; the next ENABLE / DISABLE ends free play and
+  // the normal rules pick up from there on the next sample.
+  if (CookPhase == COOK_FOLLOW)
+  {
+    return ReturnEvent;
   }
 
   // Stage change: restart a LH/HH timer that is running, so the player
@@ -426,6 +510,8 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent)
         // timer starts) if the knob is not off.
         UpdateSetpoint(true);
         HeatOffConfirmed = false; // first heat-off phase of this game
+        CookPhase = COOK_OFF;
+        SeedRandom();             // new random targets every game
         uint16_t Level = ReadHeatLevel();
         // Knob position at game start is the reference for "the player
         // turned it" (no interaction event for where it already was), and
@@ -782,7 +868,85 @@ static void ClearHeatOverride(void)
 // (sent by the game) during it, 0 after.
 static uint16_t GetDesiredSetpoint(void)
 {
-  return CookingSetpoint;
+  // Free play: the random target (moves every COOK_JUMP_SAMPLES samples)
+  return (CookPhase == COOK_FOLLOW) ? FollowSetpoint : CookingSetpoint;
+}
+
+/*--------------------------- Cooking challenge ---------------------------*/
+
+// Phase "hit" done: the knob held the cooking zone. Free play starts at
+// the current setpoint (first jump COOK_JUMP_SAMPLES later): no strikes,
+// no warnings for the rest of cooking. Tells the game so it can change
+// its message.
+static void EnterCookFollow(void)
+{
+  CookPhase = COOK_FOLLOW;
+  FollowSetpoint = CookingSetpoint;
+  FollowSampleCount = 0;
+  ES_Timer_StopTimer(LOW_HEAT_TIMER);
+  ES_Timer_StopTimer(HIGH_HEAT_TIMER);
+  ClearHeatOverride();
+  SetHeatState(Goldilocks);
+  LOG("H cook follow\r\n");
+
+  ES_Event_t HitEvent;
+  HitEvent.EventType = ES_HEAT_COOK_HIT;
+  HitEvent.EventParam = 0;
+  if (!PostGameService(HitEvent))
+  {
+    DB_printf("HeatService: failed to post ES_HEAT_COOK_HIT\r\n");
+  }
+}
+
+// Next free-play target: uniform over COOK_TARGET_MIN..MAX, excluding
+// everything closer than COOK_MIN_JUMP to Previous. The allowed values
+// form (up to) two runs, below and above Previous; one random number
+// picks a position across both, so no retry loop is needed.
+static uint16_t NextCookTarget(uint16_t Previous)
+{
+  int32_t Prev = (int32_t)Previous;
+  int32_t BelowHi = Prev - COOK_MIN_JUMP;   // highest allowed value below
+  int32_t AboveLo = Prev + COOK_MIN_JUMP;   // lowest allowed value above
+  int32_t BelowCount = (BelowHi >= COOK_TARGET_MIN)
+                           ? (BelowHi - COOK_TARGET_MIN + 1) : 0;
+  int32_t AboveCount = (AboveLo <= COOK_TARGET_MAX)
+                           ? (COOK_TARGET_MAX - AboveLo + 1) : 0;
+  int32_t Total = BelowCount + AboveCount;
+  if (Total <= 0)
+  {
+    // Cannot happen with the current range (780 wide vs a 300-wide hole),
+    // but never leave the target stuck
+    return (Previous > (COOK_TARGET_MIN + COOK_TARGET_MAX) / 2)
+               ? COOK_TARGET_MIN : COOK_TARGET_MAX;
+  }
+  int32_t Pick = (int32_t)(NextRandom() % (uint32_t)Total);
+  return (uint16_t)((Pick < BelowCount) ? (COOK_TARGET_MIN + Pick)
+                                        : (AboveLo + (Pick - BelowCount)));
+}
+
+// Mix the time the game started (when start was pressed: human timing,
+// effectively random to the ms) and the knob reading into the generator.
+// The state carries over between games, so it never repeats a sequence.
+static void SeedRandom(void)
+{
+  RandState ^= ((uint32_t)ES_Timer_GetTime() << 16) ^
+               ((uint32_t)ReadHeatLevel() << 3) ^ 0x9E3779B9u;
+  if (RandState == 0)
+  {
+    RandState = 0x2545F491u; // xorshift must never be 0
+  }
+  (void)NextRandom(); // stir
+}
+
+// xorshift32 (Marsaglia): fast, small, good enough for a game
+static uint32_t NextRandom(void)
+{
+  uint32_t x = RandState;
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  RandState = x;
+  return x;
 }
 
 // Store the desired setpoint; if it changed (or Force), move the Setpoint
