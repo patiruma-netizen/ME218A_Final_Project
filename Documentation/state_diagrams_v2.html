@@ -1,0 +1,876 @@
+<meta charset="utf-8">
+<title>Krabby Patty State Machines</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: schematic sheet. Tabs per service, diagram at 1:1 in a scrolling frame, details drawer on the right (bottom sheet on phones). */
+:root {
+  --bg: #f3f5f9;
+  --surface: #ffffff;
+  --ink: #1b2a44;
+  --muted: #5a6982;
+  --line: #cfd8e5;
+  --edge: #3d4e6b;
+  --state: #e7eef9;
+  --state-stroke: #7186a6;
+  --super: #f7f9fc;
+  --super-stroke: #8b9cb8;
+  --panel: #fbfcfe;
+  --accent: #c2410c;
+  --accent-soft: #fde8db;
+  --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Consolas, "Courier New", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e141f; --surface: #151d2b; --ink: #dae3f2; --muted: #8e9cb4; --line: #2b384e;
+    --edge: #a9b8d0; --state: #1c2940; --state-stroke: #5f7699; --super: #121a27; --super-stroke: #4d6080;
+    --panel: #172131; --accent: #fb8a4c; --accent-soft: #3b2417; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e141f; --surface: #151d2b; --ink: #dae3f2; --muted: #8e9cb4; --line: #2b384e;
+  --edge: #a9b8d0; --state: #1c2940; --state-stroke: #5f7699; --super: #121a27; --super-stroke: #4d6080;
+  --panel: #172131; --accent: #fb8a4c; --accent-soft: #3b2417; color-scheme: dark;
+}
+body { background: var(--bg); color: var(--ink); font-family: var(--font-sans); font-size: 14px; line-height: 1.5; }
+table { font-size: inherit; color: inherit; }
+.wrap { max-width: 1480px; margin: 0 auto; padding-block: 28px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 20px; }
+header h1 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; letter-spacing: -0.01em; text-wrap: balance; }
+header p { margin: 0; color: var(--muted); max-width: 75ch; }
+code, .mono { font-family: var(--font-mono); font-size: 0.92em; }
+
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.tab { font: inherit; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; cursor: pointer; display: grid; text-align: left; gap: 1px; }
+.tab small { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.tab b { font-weight: 600; }
+.tab[aria-selected="true"] { border-color: var(--ink); box-shadow: inset 0 -3px 0 var(--accent); }
+.tab:focus-visible, .btn:focus-visible, .tl:focus-visible, .row:focus-visible, tr[data-id]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 12.5px; color: var(--muted); align-items: center; }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.legend svg { flex: none; }
+
+.svc-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 10px 24px; }
+.svc-head h2 { margin: 0; font-size: 20px; }
+.svc-head p { margin: 2px 0 0; color: var(--muted); max-width: 90ch; }
+.btn { font: inherit; font-size: 13px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+.btn:hover { border-color: var(--edge); }
+
+.sheet { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+.sheet svg { display: block; }
+.sheet.fit svg { width: 100%; height: auto; }
+
+/* SVG */
+.sd { color: var(--edge); font-family: var(--font-sans); }
+.sd .st-r { fill: var(--state); stroke: var(--state-stroke); stroke-width: 1.2; }
+.sd .st-t { fill: var(--ink); font-size: 14px; font-weight: 700; }
+.sd .st-s { fill: var(--muted); font-size: 10.5px; }
+.sd .st-div { stroke: var(--state-stroke); stroke-width: 0.8; opacity: 0.6; }
+.sd .super-r { fill: var(--super); stroke: var(--super-stroke); stroke-width: 1.5; stroke-dasharray: 7 5; }
+.sd .super-t { fill: var(--ink); font-size: 13px; font-weight: 700; letter-spacing: 0.06em; }
+.sd .super-s { fill: var(--muted); font-size: 11.5px; }
+.sd .pn-r { fill: var(--panel); stroke: var(--super-stroke); stroke-width: 1; }
+.sd .pn-t { fill: var(--muted); font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.sd .init { fill: var(--ink); }
+.sd .edge { fill: none; stroke: var(--edge); stroke-width: 1.5; }
+.sd .edge.dash { stroke-dasharray: 6 4; }
+.sd .hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
+.sd .mk { fill: var(--edge); }
+.sd .mk-hi { fill: var(--accent); }
+.sd .tl { cursor: pointer; }
+.sd .tl-r { fill: var(--surface); stroke: var(--line); stroke-width: 1; }
+.sd .tl-t { fill: var(--ink); font-size: 11.5px; }
+.sd .tid { font-family: var(--font-mono); font-weight: 600; font-size: 11px; }
+.sd .row { cursor: pointer; }
+.sd .row-r { fill: transparent; stroke: transparent; }
+.sd .row-t { fill: var(--ink); font-size: 11px; }
+.sd .hov .tl-r, .sd .row.hov .row-r { stroke: var(--accent); }
+.sd .tr.hov .edge { stroke: var(--accent); }
+.sd .sel .tl-r, .sd .row.sel .row-r { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+.sd .tr.sel .edge { stroke: var(--accent); stroke-width: 2.4; }
+
+.below { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 1000px) { .below { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; min-width: 0; }
+.card h3 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.card + .card { margin-top: 20px; }
+.tbl-wrap { overflow-x: auto; }
+table.tt { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+table.tt th { text-align: left; font-weight: 600; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+table.tt td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.tt tr[data-id] { cursor: pointer; }
+table.tt tr[data-id]:hover td { background: var(--accent-soft); }
+table.tt tr.sel td { background: var(--accent-soft); }
+table.tt td:first-child { font-family: var(--font-mono); font-weight: 600; white-space: nowrap; }
+.kind { font-size: 11px; color: var(--muted); white-space: nowrap; }
+table.kv { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+table.kv td { padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.kv td:first-child { font-family: var(--font-mono); font-size: 11.5px; white-space: nowrap; }
+table.kv td:nth-child(2) { white-space: nowrap; font-weight: 600; }
+.notes { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13px; }
+.notes ol { padding-left: 18px; margin: 4px 0 0; }
+
+/* Drawer */
+#drawer { position: fixed; z-index: 20; background: var(--surface); color: var(--ink); border-left: 1px solid var(--line); box-shadow: -12px 0 32px rgba(10, 20, 40, 0.18); display: flex; flex-direction: column; top: 0; right: 0; bottom: 0; width: min(440px, 100%); padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); padding-right: env(safe-area-inset-right, 0px); }
+#drawer[hidden] { display: none; }
+@media (max-width: 760px) {
+  #drawer { top: auto; left: 0; width: 100%; max-height: 72vh; border-left: 0; border-top: 1px solid var(--line); border-radius: 14px 14px 0 0; box-shadow: 0 -12px 32px rgba(10, 20, 40, 0.22); padding-left: env(safe-area-inset-left, 0px); }
+}
+.dr-head { display: flex; justify-content: space-between; align-items: start; gap: 12px; padding: 16px 18px 12px; border-bottom: 1px solid var(--line); }
+.dr-id { font-family: var(--font-mono); font-size: 22px; font-weight: 600; line-height: 1.1; }
+.dr-type { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.dr-body { overflow-y: auto; padding: 14px 18px 18px; display: grid; gap: 14px; }
+.dr-body dl { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; font-size: 13px; }
+.dr-body dt { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; padding-top: 2px; }
+.dr-body dd { margin: 0; }
+.dr-body h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.dr-body ol { margin: 0; padding-left: 22px; display: grid; gap: 5px; font-size: 13.5px; }
+.dr-body p { margin: 0; font-size: 13px; }
+.dr-code { font-family: var(--font-mono); font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; }
+.dr-nav { display: flex; justify-content: space-between; gap: 8px; padding: 10px 18px 14px; border-top: 1px solid var(--line); }
+@media (prefers-reduced-motion: no-preference) { #drawer { transition: transform 0.18s ease-out; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Krabby Patty State Machines</h1>
+    <p>Version 2, drawn from the working copy of <code>ProjectSource/</code> on 22 Nov 2026. One diagram per framework service. Click any transition label, any row inside a state, or any table row to see its actions.</p>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Service" id="tabs"></nav>
+
+  <div class="legend" aria-label="Legend">
+    <span><svg width="38" height="12" aria-hidden="true"><line x1="2" y1="6" x2="30" y2="6" stroke="currentColor" stroke-width="1.5"/><path d="M30,2 L37,6 L30,10 z" fill="currentColor"/></svg>State change</span>
+    <span><svg width="38" height="12" aria-hidden="true"><line x1="2" y1="6" x2="30" y2="6" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 3"/><path d="M30,2 L37,6 L30,10 z" fill="currentColor"/></svg>Return to the starting state</span>
+    <span><svg width="30" height="18" aria-hidden="true"><path d="M6,17 V4 H24 V14" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M20,12 L24,18 L28,12 z" fill="currentColor"/></svg>Loop: a timer expires and restarts, same state</span>
+    <span><svg width="34" height="18" aria-hidden="true"><rect x="1" y="1" width="32" height="16" rx="3" fill="none" stroke="currentColor"/><line x1="6" y1="9" x2="28" y2="9" stroke="currentColor"/></svg>Row inside a state: internal transition, handled without leaving the state</span>
+    <span><svg width="34" height="18" aria-hidden="true"><rect x="1" y="1" width="32" height="16" rx="4" fill="none" stroke="currentColor" stroke-dasharray="4 3"/></svg>Dashed box: superstate. Its arrows and rows apply to every state inside</span>
+  </div>
+
+  <main id="panel"></main>
+</div>
+
+<aside id="drawer" hidden aria-label="Transition details">
+  <div class="dr-head">
+    <div><div class="dr-id" id="dr-id"></div><div class="dr-type" id="dr-type"></div></div>
+    <button class="btn" id="dr-close" type="button">Close</button>
+  </div>
+  <div class="dr-body" id="dr-body"></div>
+  <div class="dr-nav">
+    <button class="btn" id="dr-prev" type="button">&larr; Previous</button>
+    <button class="btn" id="dr-next" type="button">Next &rarr;</button>
+  </div>
+</aside>
+
+<script>
+/* ---------------------------------------------------------------------
+   Data. One entry per service. Coordinates are in SVG user units.
+   Transition types: arrow (state change), loop (timer self-transition),
+   row (internal, drawn inside a state), srow (internal, every state of a
+   superstate, drawn in a panel), arow (every state, drawn in a panel).
+   --------------------------------------------------------------------- */
+const STRIKE = 'Add strike: strike count + 1, buzzer ON, start BUZZER_ACTUATION_TIMER 0.5 s (buzzer off at G28)';
+const WELCOME_ENTRY = [
+  'Welcome entry: stop OVERALL_GAME_TIMER, game clock = 0, Timer servo to 0 deg (S01)',
+  'Welcome entry: main message "Press start button to play"'
+];
+const RESULT_ENTRY = [
+  'Stop GENERAL_TIMER',
+  'All LEDs OFF',
+  'Clear game override (M13 / M14)',
+  'Clear token grace',
+  'Post ES_HEAT_GAME_END to Heat service (H14: heat checks end, heat warning cleared)',
+  'Stop INACTIVITY_TIMER',
+  'Start GENERAL_TIMER: end-game timer, 20 s',
+  'Score = max(0, 5 - strike count)',
+  'Main message "DONE! KRABBY PATTY SCORE: s/5 ENJOY YOUR TREAT!" if score > 0, else "DONE! KRABBY PATTY SCORE: 0/5 NO TREAT, TRY AGAIN!"',
+  'If score > 0: start DISPENSE_DELAY_TIMER 10 s (G21)'
+];
+
+const DATA = {
+game: {
+  name: 'Game', file: 'GeneralGameService.c', serv: 'SERV_2',
+  blurb: 'Top-level game flow: start gate, five ingredient steps with a cooking challenge and a seasoning window, heat-off gate, score and treat. Owns the buzzer, the LEDs and the overall game clock.',
+  size: [1440, 860],
+  aria: 'Game state machine: Welcome, a Game in progress superstate with nine steps from Waiting for Patty to Awaiting Buns, and Result.',
+  init: { x: 135, y: 80 },
+  supers: [{ x: 300, y: 30, w: 1110, h: 650, title: 'GAME IN PROGRESS', sub: 'Arrows leaving this dashed border, and the rows in the panel at the bottom, apply to every state inside it.' }],
+  states: [
+    { id: 'welcome', x: 40, y: 130, w: 190, h: 110, title: 'Welcome', sub: ['entry / stop + zero game clock,', 'Timer servo 0 deg, main message', '"Press start button to play"'], rows: ['G01'] },
+    { id: 'patty', x: 330, y: 140, w: 180, h: 56, title: 'Waiting for Patty' },
+    { id: 'cook', x: 620, y: 140, w: 180, h: 66, title: 'Cooking', rows: ['G05'] },
+    { id: 'season', x: 910, y: 140, w: 180, h: 66, title: 'Awaiting Seasoning', rows: ['G07'] },
+    { id: 'sres', x: 1200, y: 140, w: 180, h: 56, title: 'Seasoning Result' },
+    { id: 'cheese', x: 1200, y: 360, w: 180, h: 86, title: 'Awaiting Cheese', rows: ['G11', 'G12'] },
+    { id: 'veg', x: 910, y: 360, w: 180, h: 86, title: 'Awaiting Veggies', rows: ['G15', 'G16'] },
+    { id: 'off', x: 620, y: 360, w: 180, h: 56, title: 'Awaiting Heat Off' },
+    { id: 'buns', x: 330, y: 360, w: 180, h: 56, title: 'Awaiting Buns' },
+    { id: 'result', x: 330, y: 740, w: 190, h: 94, title: 'Result', sub: ['entry / score message; dispense', 'delay if score > 0 (see G20)'], rows: ['G21'] }
+  ],
+  panels: [
+    { x: 620, y: 545, w: 760, title: 'Every state inside Game in progress', rows: ['G25', 'G26', 'G27'] },
+    { x: 620, y: 720, w: 760, title: 'Every state, including Welcome and Result', rows: ['G28', 'G29'] }
+  ],
+  names: { init: 'Initial', welcome: 'Welcome', patty: 'Waiting for Patty', cook: 'Cooking', season: 'Awaiting Seasoning', sres: 'Seasoning Result', cheese: 'Awaiting Cheese', veg: 'Awaiting Veggies', off: 'Awaiting Heat Off', buns: 'Awaiting Buns', result: 'Result', SUPER: 'Every state in Game in progress', ANY: 'Every state' },
+  trans: [
+    { id: 'G00', type: 'arrow', from: 'init', to: 'welcome', event: 'ES_INIT (framework start-up)', guard: '',
+      pts: [[135, 87], [135, 130]], lab: { x: 145, y: 108, a: 'start', l: ['Power-up (ES_INIT)'] },
+      actions: ['Set all LEDs OFF (patty, cheese, veggies, bun)', 'Buzzer OFF', 'Clear all timers: stop GENERAL, INACTIVITY, BUZZER_ACTUATION and DISPENSE_DELAY timers', 'Strike count = 0', ...WELCOME_ENTRY],
+      notes: 'GPIO, SPI, PWM, ADC and the display are already set up in main() (HW_InitAll, DM_TakeInitDisplayStep) before the framework starts, so they are not part of this transition any more.',
+      code: 'GeneralGameService.c:446 (EnterWelcomeState :714)' },
+    { id: 'G01', type: 'row', from: 'welcome', to: 'welcome', row: 'Start [heat on]', event: 'ES_START_PRESS', guard: 'Heat knob not confirmed off (!HS_IsHeatOff())',
+      actions: ['Game override "TURN OFF HEAT!" (M07)'],
+      notes: 'No strike and no buzzer, since no game is running. The player turns the knob to off (3 samples at 30 counts or less) and presses start again.',
+      code: 'GeneralGameService.c:461' },
+    { id: 'G02', type: 'arrow', from: 'welcome', to: 'patty', event: 'ES_START_PRESS', guard: 'Heat knob confirmed off (HS_IsHeatOff())',
+      pts: [[230, 168], [330, 168]], lab: { x: 280, y: 138, l: ['Start press', '[heat off]'] },
+      actions: ['Clear game override (drops a "TURN OFF HEAT!" left by G01)', 'Seed the game random generator from the start-press time', 'Patty LED ON', 'Start GENERAL_TIMER: patty timer, 10 s', 'Start INACTIVITY_TIMER: 20 s', 'Start game clock: elapsed = 0, Timer servo to 0 deg, start OVERALL_GAME_TIMER (1 s tick, G29)', 'Post ES_HEAT_GAME_START to Heat service (H02: setpoint 0, knob must stay off)', 'Main message "INSERT: <next patty scramble>" (YTTAP, TAPTY, ATTYP, PYTTA, TYPAT in turn, across games)'],
+      code: 'GeneralGameService.c:468' },
+    { id: 'G03', type: 'loop', from: 'patty', to: 'patty', event: 'GENERAL_TIMER expires (patty timer, 10 s)', guard: '',
+      pts: [[380, 140], [380, 108], [460, 108], [460, 140]], lab: { x: 420, y: 96, l: ['Patty timer expires (10 s)'] },
+      actions: ['Restart GENERAL_TIMER: 10 s', STRIKE, 'Game override "TOO SLOW!" (M07)'],
+      notes: 'The INSERT prompt stays as the main message and comes back when the override ends.',
+      code: 'GeneralGameService.c:485' },
+    { id: 'G04', type: 'arrow', from: 'patty', to: 'cook', event: 'ES_PATTY_DETECTED', guard: '',
+      pts: [[510, 168], [620, 168]], lab: { x: 565, y: 138, l: ['Patty', 'detected'] },
+      actions: ['Before the state code runs: start the 1 s token grace for the patty sensor', 'Stop GENERAL_TIMER', 'Patty LED OFF', 'Post ES_HEAT_COOK_START (setpoint 739) to Heat service (H15: cooking challenge, hit phase)', 'Start GENERAL_TIMER: cooking timer, 20 s', 'Main message "COOK PATTY"'],
+      notes: 'Token grace: more patty detections in the next 1 s are ignored instead of counting as a wrong ingredient (G26).',
+      code: 'GeneralGameService.c:491' },
+    { id: 'G05', type: 'row', from: 'cook', to: 'cook', row: 'Knob hit cook zone', event: 'ES_HEAT_COOK_HIT (from Heat service, H11)', guard: '',
+      actions: ['Main message "FOLLOW THE DIAL"'],
+      notes: 'The Heat service is now in free play: the Setpoint dial jumps to a random target every 2 s and there are no heat strikes until G06.',
+      code: 'GeneralGameService.c:517' },
+    { id: 'G06', type: 'arrow', from: 'cook', to: 'season', event: 'GENERAL_TIMER expires (cooking timer, 20 s)', guard: '',
+      pts: [[800, 168], [910, 168]], lab: { x: 855, y: 138, l: ['Cooking timer', 'expires (20 s)'] },
+      actions: ['Stop GENERAL_TIMER', 'Post ES_HEAT_DETECTION_ENABLE (setpoint 739) to Heat service (ends free play, H13; normal heat rules again)', 'Season target = random 2 to 5; press count = 0', 'Start GENERAL_TIMER: seasoning window, 10 s', 'Main message "SEASON N TIMES" (N = target)'],
+      notes: 'Cooking always lasts the full 20 s, whether or not the knob reached the zone.',
+      code: 'GeneralGameService.c:509 (EnterSeasoningWindow :796)' },
+    { id: 'G07', type: 'row', from: 'season', to: 'season', row: 'Seasoning press', event: 'ES_SEASONING_DETECTED', guard: '',
+      actions: ['Press count + 1 (capped at 255)'],
+      notes: 'Presses only count in this state. Too many presses are not punished until the window closes (G08).',
+      code: 'GeneralGameService.c:546' },
+    { id: 'G08', type: 'arrow', from: 'season', to: 'sres', event: 'GENERAL_TIMER expires (seasoning window, 10 s)', guard: 'None. The outcome depends on the press count',
+      pts: [[1090, 168], [1200, 168]], lab: { x: 1145, y: 136, l: ['Seasoning', 'window ends', '(10 s)'] },
+      actions: ['If count = target: main message "NICE!"', 'If count > target: add strike (buzzer 0.5 s), main message "OVERSEASONED"', 'If count < target: add strike (buzzer 0.5 s), main message "UNDERSEASONED"', 'Start GENERAL_TIMER: result display, 2.5 s'],
+      code: 'GeneralGameService.c:528' },
+    { id: 'G09', type: 'arrow', from: 'sres', to: 'cheese', event: 'GENERAL_TIMER expires (2.5 s)', guard: '',
+      pts: [[1290, 196], [1290, 360]], lab: { x: 1282, y: 278, a: 'end', l: ['Result shown', '(2.5 s)'] },
+      actions: ['Stop GENERAL_TIMER', 'Stage flags: timer-expired = false, cheese-in = false', 'Cheese LED ON', 'Post ES_HEAT_DETECTION_ENABLE (setpoint 512) to Heat service (H15)', 'Start GENERAL_TIMER: cheese timer, 12 s', 'Main message "INSERT: <next cheese scramble>"'],
+      code: 'GeneralGameService.c:559 (EnterCheeseStage :722)' },
+    { id: 'G10', type: 'loop', from: 'cheese', to: 'cheese', event: 'GENERAL_TIMER expires (cheese timer, 12 s)', guard: 'No cheese latched yet this stage',
+      pts: [[1240, 446], [1240, 474], [1340, 474], [1340, 446]], lab: { x: 1290, y: 494, l: ['Cheese timer expires', '[no cheese yet]'] },
+      actions: ['Restart GENERAL_TIMER: 12 s', STRIKE, 'Game override "TOO SLOW!" (M07)', 'Stage flag timer-expired = true (from now on a cheese detection ends the stage at once, G13)'],
+      code: 'GeneralGameService.c:579' },
+    { id: 'G11', type: 'row', from: 'cheese', to: 'cheese', row: 'Cheese in [early]', event: 'ES_CHEESE_DETECTED', guard: 'Cheese timer has not expired yet this stage',
+      actions: ['If cheese is not already latched: cheese-in = true, cheese LED OFF, main message "NICE! LET IT COOK!" if the knob is in the OK zone (HS_IsInZone), else "NICE! CHECK HEAT!"', 'Repeat detections: no action'],
+      notes: 'Cheese is a cooking stage, so early cheese is held until the 12 s timer runs out. G13 then moves on with no strike.',
+      code: 'GeneralGameService.c:587 (LatchEarlyIngredient :773)' },
+    { id: 'G12', type: 'row', from: 'cheese', to: 'cheese', row: 'Heat zone changed', event: 'ES_HEAT_ZONE_CHANGED (from Heat service)', guard: 'Cheese latched (G11)',
+      actions: ['Main message "NICE! LET IT COOK!" if the knob is in the OK zone, else "NICE! CHECK HEAT!"'],
+      notes: 'Keeps the message in step with the knob for the rest of the stage. The same text again is a no-op in the Message service.',
+      code: 'GeneralGameService.c:598' },
+    { id: 'G13', type: 'arrow', from: 'cheese', to: 'veg', event: 'GENERAL_TIMER expires (12 s), or ES_CHEESE_DETECTED', guard: 'Timer expiry: cheese already latched (G11). Detection: the timer already expired once (G10)',
+      pts: [[1200, 392], [1090, 392]], lab: { x: 1145, y: 424, l: ['Timer', '[cheese in] or', 'cheese [late]'] },
+      actions: ['Stop GENERAL_TIMER', 'Stage flags reset', 'Cheese LED OFF', 'Veggies LED ON', 'Post ES_HEAT_DETECTION_ENABLE (setpoint 284) to Heat service (H15)', 'Start GENERAL_TIMER: veggies timer, 12 s', 'Main message "INSERT: <next veggies scramble>"'],
+      code: 'GeneralGameService.c:575 and :589 (EnterVeggiesStage :735)' },
+    { id: 'G14', type: 'loop', from: 'veg', to: 'veg', event: 'GENERAL_TIMER expires (veggies timer, 12 s)', guard: 'No veggies latched yet this stage',
+      pts: [[950, 446], [950, 474], [1050, 474], [1050, 446]], lab: { x: 1000, y: 494, l: ['Veggies timer expires', '[no veggies yet]'] },
+      actions: ['Restart GENERAL_TIMER: 12 s', STRIKE, 'Game override "TOO SLOW!" (M07)', 'Stage flag timer-expired = true (from now on a veggies detection ends the stage at once, G17)'],
+      code: 'GeneralGameService.c:613' },
+    { id: 'G15', type: 'row', from: 'veg', to: 'veg', row: 'Veggies in [early]', event: 'ES_VEGGIES_DETECTED', guard: 'Veggies timer has not expired yet this stage',
+      actions: ['If veggies are not already latched: veggies-in = true, veggies LED OFF, main message "NICE! LET IT COOK!" if the knob is in the OK zone, else "NICE! CHECK HEAT!"', 'Repeat detections: no action'],
+      code: 'GeneralGameService.c:621' },
+    { id: 'G16', type: 'row', from: 'veg', to: 'veg', row: 'Heat zone changed', event: 'ES_HEAT_ZONE_CHANGED (from Heat service)', guard: 'Veggies latched (G15)',
+      actions: ['Main message "NICE! LET IT COOK!" if the knob is in the OK zone, else "NICE! CHECK HEAT!"'],
+      code: 'GeneralGameService.c:632' },
+    { id: 'G17', type: 'arrow', from: 'veg', to: 'off', event: 'GENERAL_TIMER expires (12 s), or ES_VEGGIES_DETECTED', guard: 'Timer expiry: veggies already latched (G15). Detection: the timer already expired once (G14)',
+      pts: [[910, 392], [800, 392]], lab: { x: 855, y: 424, l: ['Timer', '[veggies in] or', 'veggies [late]'] },
+      actions: ['Stop GENERAL_TIMER', 'Veggies LED OFF', 'Post ES_HEAT_DETECTION_DISABLE to Heat service (setpoint 0: heat must be off, H15)', 'Main message "TURN OFF HEAT"'],
+      notes: 'Awaiting Heat Off has no step timer. While the knob is up, the Heat service gives a strike every 5 s (H07) with no extra warning, because the main message already says TURN OFF HEAT.',
+      code: 'GeneralGameService.c:609 and :623 (EnterHeatOffStage :750)' },
+    { id: 'G18', type: 'arrow', from: 'off', to: 'buns', event: 'ES_HEAT_OFF_CONFIRMED (from Heat service: knob at 30 counts or less for 3 samples)', guard: '',
+      pts: [[620, 392], [510, 392]], lab: { x: 565, y: 420, l: ['Heat off', 'confirmed'] },
+      actions: ['Stop GENERAL_TIMER (not running; harmless)', 'Bun LED ON', 'Start GENERAL_TIMER: bun timer, 10 s', 'Main message "INSERT: <next bun scramble>"'],
+      notes: 'If the knob is already off when G17 runs, the Heat service confirms within one or two samples, so this fires almost at once. A bun inserted before this is a wrong ingredient with the hint "HEAT OFF FIRST!" (G26).',
+      code: 'GeneralGameService.c:645 (EnterBunsStage :760)' },
+    { id: 'G19', type: 'loop', from: 'buns', to: 'buns', event: 'GENERAL_TIMER expires (bun timer, 10 s)', guard: '',
+      pts: [[380, 360], [380, 328], [460, 328], [460, 360]], lab: { x: 420, y: 316, l: ['Bun timer expires (10 s)'] },
+      actions: ['Restart GENERAL_TIMER: 10 s', STRIKE, 'Game override "TOO SLOW!" (M07)'],
+      code: 'GeneralGameService.c:654' },
+    { id: 'G20', type: 'arrow', from: 'buns', to: 'result', event: 'ES_BUN_DETECTED', guard: '',
+      pts: [[360, 416], [360, 740]], lab: { x: 368, y: 560, a: 'start', l: ['Bun detected'] },
+      actions: RESULT_ENTRY,
+      notes: 'The game clock keeps running in Result, so the Timer servo carries on to 180 deg and holds there (G29).',
+      code: 'GeneralGameService.c:660 (EnterResultState :837)' },
+    { id: 'G21', type: 'row', from: 'result', to: 'result', row: 'Dispense delay (10 s)', event: 'DISPENSE_DELAY_TIMER expires (10 s into Result)', guard: 'Only started when score > 0',
+      actions: ['Post ES_DISPENSE_TREAT to Servo service (S04)'],
+      notes: 'The score message stays up for the rest of Result.',
+      code: 'GeneralGameService.c:669' },
+    { id: 'G22', type: 'arrow', dash: true, from: 'result', to: 'welcome', event: 'GENERAL_TIMER expires (end-game timer, 20 s)', guard: '',
+      pts: [[330, 775], [85, 775], [85, 240]], lab: { x: 92, y: 600, a: 'start', l: ['End-game timer', 'expires (20 s)'] },
+      actions: ['Clear all timers (GENERAL, INACTIVITY, BUZZER_ACTUATION, DISPENSE_DELAY); buzzer OFF', 'Strike count = 0', 'Main message "" (empty)', ...WELCOME_ENTRY],
+      code: 'GeneralGameService.c:675' },
+    { id: 'G23', type: 'arrow', from: 'SUPER', to: 'result', event: 'OVERALL_GAME_TIMER tick (G29)', guard: 'Game clock reaches 90 s while a game is in progress',
+      pts: [[460, 680], [460, 740]], lab: { x: 468, y: 710, a: 'start', l: ['Game clock reaches 90 s'] },
+      actions: ['Clock tick actions (G29); the clock stops at 90 s with the Timer servo at 180 deg', ...RESULT_ENTRY],
+      notes: 'Applies in every state inside Game in progress. Turning all LEDs off and posting ES_HEAT_GAME_END matter here, because any step LED and the heat checks may still be on.',
+      code: 'GeneralGameService.c:915 (HandleOverallGameTick :888)' },
+    { id: 'G24', type: 'arrow', dash: true, from: 'SUPER', to: 'welcome', event: 'INACTIVITY_TIMER expires (20 s with no player input)', guard: 'Game in progress',
+      pts: [[300, 310], [195, 310], [195, 240]], lab: { x: 203, y: 278, a: 'start', l: ['Inactivity', 'timer expires', '(20 s)'] },
+      actions: ['Clear all timers (GENERAL, INACTIVITY, BUZZER_ACTUATION, DISPENSE_DELAY); buzzer OFF', 'All LEDs OFF', 'Clear game override', 'Clear token grace', 'Post ES_HEAT_GAME_END to Heat service (H14)', 'Strike count = 0', ...WELCOME_ENTRY],
+      notes: 'Applies in every state inside Game in progress. Player input is listed in G27; heat strikes and timer events do not count. A heat warning still on the display is cleared by the Heat service when it handles ES_HEAT_GAME_END.',
+      code: 'GeneralGameService.c:375 (ResetGame :973)' },
+    { id: 'G25', type: 'srow', from: 'SUPER', to: 'SUPER', row: 'ES_INCREMENT_STRIKE from Heat service: add strike', event: 'ES_INCREMENT_STRIKE (posted by the Heat service at H04 and H07)', guard: 'Game in progress',
+      actions: [STRIKE],
+      notes: 'Not player input, so it does not restart the inactivity timer. The Heat service requests the heat warning text itself.',
+      code: 'GeneralGameService.c:403' },
+    { id: 'G26', type: 'srow', from: 'SUPER', to: 'SUPER', row: 'Wrong IR token [sensor not in 1 s grace]: strike + warning', event: 'ES_PATTY / CHEESE / VEGGIES / BUN_DETECTED that is not the token this state expects', guard: 'Game in progress, and that sensor is not in its 1 s grace period',
+      actions: [STRIKE, 'Game override "WRONG INGREDIENT", or "HEAT OFF FIRST!" for a bun in Awaiting Heat Off (M07)', 'The event is consumed; the current state never sees it'],
+      notes: 'Expected tokens: patty in Waiting for Patty, cheese in Awaiting Cheese, veggies in Awaiting Veggies, bun in Awaiting Buns. Cooking, Awaiting Seasoning, Seasoning Result and Awaiting Heat Off expect none, so any token there is wrong. An expected token starts a 1 s grace for its own sensor, so a token still wobbling in the beam after the step changes is not punished. The seasoning button is not a token and is never checked here.',
+      code: 'GeneralGameService.c:414' },
+    { id: 'G27', type: 'srow', from: 'SUPER', to: 'SUPER', row: 'Any player input: restart the 20 s inactivity timer, then handle normally', event: 'Player input: ES_START_PRESS, any IR token, ES_SEASONING_DETECTED, ES_HEAT_KNOB_MOVED (knob turned 20+ counts)', guard: 'Game in progress',
+      actions: ['Restart INACTIVITY_TIMER: 20 s', 'The event then goes on to the wrong-ingredient check (G26) and to the current state'],
+      code: 'GeneralGameService.c:395' },
+    { id: 'G28', type: 'arow', from: 'ANY', to: 'ANY', row: 'BUZZER_ACTUATION_TIMER expires (0.5 s): buzzer off', event: 'BUZZER_ACTUATION_TIMER expires (0.5 s after a strike)', guard: '',
+      actions: ['Buzzer OFF (PWM duty 0 on OC5 / RB13)'],
+      notes: 'Handled before any state code, in every state.',
+      code: 'GeneralGameService.c:368' },
+    { id: 'G29', type: 'arow', from: 'ANY', to: 'ANY', row: 'Game clock tick (1 s): advance the clock, move the Timer servo', event: 'OVERALL_GAME_TIMER expires (1 s tick)', guard: 'Game clock running (started at G02, stopped on Welcome entry)',
+      actions: ['Forget an expired token grace', 'Elapsed time + 1 s', 'If elapsed < 90 s: restart OVERALL_GAME_TIMER 1 s; otherwise hold at 90 s and stop ticking', 'Timer servo angle = elapsed x 180 deg / 90 s, i.e. 2 deg per second (S01)', 'If elapsed reaches 90 s and a game is in progress: G23'],
+      notes: 'A single framework timer tops out at 65.5 s, so the 90 s clock is built from 1 s ticks. It keeps running in Result, so the servo reaches 180 deg there when the game ended early.',
+      code: 'GeneralGameService.c:386 (HandleOverallGameTick :888)' }
+  ],
+  timers: [
+    ['GENERAL_TIMER (1)', '10 s', 'Patty step'], ['', '20 s', 'Cooking (always full length)'], ['', '10 s', 'Seasoning window'], ['', '2.5 s', 'Seasoning result message'],
+    ['', '12 s', 'Cheese step (minimum time)'], ['', '12 s', 'Veggies step (minimum time)'], ['', 'none', 'Awaiting Heat Off has no step timer'], ['', '10 s', 'Bun step'], ['', '20 s', 'Result (end game)'],
+    ['INACTIVITY_TIMER (0)', '20 s', 'No player input during a game: reset (G24)'],
+    ['OVERALL_GAME_TIMER (6)', '1 s tick', 'Game clock, 90 s limit, Timer servo full scale'],
+    ['DISPENSE_DELAY_TIMER (7)', '10 s', 'Result entry to treat (score > 0)'],
+    ['BUZZER_ACTUATION_TIMER (14)', '0.5 s', 'Buzzer pulse per strike'],
+    ['Token grace', '1 s', 'Same-sensor repeat after an accepted token'],
+    ['ALLOWED_STRIKES', '5', 'Score = max(0, 5 - strikes); final value still TBD in code']
+  ],
+  notes: [
+    'Order inside RunGameService for each event: (1) drop stale timeouts, i.e. any timeout less than 100 ms after its timer was restarted; (2) G28, G24 and G29, which are consumed; (3) G27 restarts the inactivity timer and lets the event continue; (4) G25, consumed; (5) G26 for a wrong token, consumed, while an expected token starts its grace and continues; (6) the current state.',
+    'LEDs: patty RB6, cheese RB7, veggies RB9, bun RB8. Patty and cheese only light with UART_DEBUG_MODE 0. There is no seasoning LED or heat-knob LED, so the v1 actions for those are gone.',
+    'Changes from v1: seasoning is now a counted 10 s window followed by a new Seasoning Result state; new Awaiting Heat Off state before buns; cheese and veggies are timed cooking stages with early latch; blocked start (G01); game-wide inactivity reset, 90 s limit, heat strikes and wrong-ingredient strikes; treat dispense in Result.'
+  ]
+},
+
+heat: {
+  name: 'Heat', file: 'HeatService.c', serv: 'SERV_3',
+  blurb: 'Watches the heat knob (RV1 on AN12) against the setpoint the game sends for each stage. Gives heat strikes through the game service, shows heat warnings, drives the Current Temp and Setpoint dials, and runs the cooking challenge.',
+  size: [1250, 690],
+  aria: 'Heat state machine: Idle, and a Heat game active superstate with Too low, Goldilocks, Too high and Cooking free play.',
+  init: { x: 115, y: 230 },
+  supers: [{ x: 300, y: 40, w: 920, h: 620, title: 'HEAT GAME ACTIVE', sub: 'From ES_HEAT_GAME_START to ES_HEAT_GAME_END. Its arrow and the rows in the panel apply to every state inside.' }],
+  states: [
+    { id: 'idle', x: 30, y: 300, w: 170, h: 80, title: 'Idle', sub: ['no zones or strikes'], rows: ['H01'] },
+    { id: 'low', x: 340, y: 300, w: 200, h: 70, title: 'Temperature too low', sub: ['LH timer running'] },
+    { id: 'ok', x: 660, y: 300, w: 200, h: 70, title: 'Goldilocks zone', sub: ['no heat timer running'] },
+    { id: 'high', x: 980, y: 300, w: 200, h: 70, title: 'Temperature too high', sub: ['HH timer running'] },
+    { id: 'free', x: 660, y: 530, w: 200, h: 108, title: 'Cooking free play', sub: ['random moving target, no strikes', '(code: state Goldilocks with', 'CookPhase = COOK_FOLLOW)'], rows: ['H12'] }
+  ],
+  panels: [{ x: 320, y: 540, w: 300, title: 'Every state inside Heat game active', rows: ['H15', 'H16'] }],
+  names: { init: 'Initial', idle: 'Idle', low: 'Temperature too low', ok: 'Goldilocks zone', high: 'Temperature too high', free: 'Cooking free play', SUPER: 'Every state in Heat game active' },
+  trans: [
+    { id: 'H00', type: 'arrow', from: 'init', to: 'idle', event: 'ES_INIT (framework start-up)', guard: '',
+      pts: [[115, 237], [115, 300]], lab: { x: 125, y: 268, a: 'start', l: ['Power-up (ES_INIT)'] },
+      actions: ['Stop LOW_HEAT, HIGH_HEAT and HEAT_POTENTIOMETER timers', 'Cooking setpoint = 0', 'Start HEAT_POTENTIOMETER_TIMER: 50 ms (the knob is sampled from now on, in every state)', 'Read knob; Current Temp servo to the knob angle, forced (S02)'],
+      notes: 'The Setpoint servo stays at 0 deg, where the Servo service parked it at init.',
+      code: 'HeatService.c:489' },
+    { id: 'H01', type: 'row', from: 'idle', to: 'idle', row: 'Knob sample (50 ms)', event: 'HEAT_POTENTIOMETER_TIMER expires (50 ms)', guard: '',
+      actions: ['Restart HEAT_POTENTIOMETER_TIMER: 50 ms', 'Read knob (ADC on AN12, 0 to 1023 counts)', 'Current Temp servo follows the knob when it has moved 10+ counts (S02)', 'Setpoint servo moves if the setpoint changed (S03)', 'Heat-off filter: count samples at 30 counts or less in a row; 3 in a row = off (HS_IsHeatOff, used by the start gate G01 / G02)'],
+      notes: 'No zones, LH/HH timers, strikes, warnings or knob-input events in Idle. A setpoint event (ENABLE, DISABLE, COOK_START) received here would only store the setpoint; the game only sends them during a game.',
+      code: 'HeatService.c:406 to :449' },
+    { id: 'H02', type: 'arrow', from: 'idle', to: 'ok', event: 'ES_HEAT_GAME_START (from Game, G02)', guard: '',
+      pts: [[115, 380], [115, 470], [690, 470], [690, 370]], lab: { x: 420, y: 470, l: ['ES_HEAT_GAME_START'] },
+      actions: ['Setpoint servo to the current setpoint, forced (0 = 0 deg) (S03)', 'Heat-off confirmed = false (first heat-off phase of this game)', 'Cook phase = off', 'Seed the random generator (time and knob reading)', 'Read knob: reference point for knob-input detection; trace a POT line', 'Post ES_HEAT_ZONE_CHANGED (in zone) to Game'],
+      notes: 'Starts in Goldilocks with no timer running. With setpoint 0 the OK zone is the knob at 30 counts or less, so if the knob is up the next sample (within 50 ms) moves to Too high (H06) and starts the 5 s HH timer. v1 went to Too low on enable instead.',
+      code: 'HeatService.c:505' },
+    { id: 'H03', type: 'arrow', from: 'ok', to: 'low', event: 'Knob sample (or setpoint change) classified in the low zone', guard: 'Not in free play',
+      pts: [[660, 352], [540, 352]], lab: { x: 600, y: 378, l: ['Sample in', 'low zone'] },
+      actions: ['Start LOW_HEAT_TIMER: 5 s', 'Post ES_HEAT_ZONE_CHANGED (out of zone) to Game'],
+      notes: 'Low zone: knob below setpoint - 100. Leaving OK needs 12 counts of hysteresis, so below setpoint - 112. Cannot happen with setpoint 0.',
+      code: 'HeatService.c:552' },
+    { id: 'H04', type: 'loop', from: 'low', to: 'low', event: 'LOW_HEAT_TIMER expires (5 s)', guard: '',
+      pts: [[400, 300], [400, 268], [470, 268], [470, 300]], lab: { x: 435, y: 250, l: ['LH timer', 'expires (5 s)'] },
+      actions: ['Post ES_INCREMENT_STRIKE to Game (G25: strike and buzzer)', 'Restart LOW_HEAT_TIMER: 5 s', 'Request heat override "Increase heat!" (M02 / M03)'],
+      notes: 'The buzzer has one owner, the game service, so this service never drives it.',
+      code: 'HeatService.c:528' },
+    { id: 'H05', type: 'arrow', from: 'low', to: 'ok', event: 'Knob sample (or setpoint change) classified in the OK zone', guard: '',
+      pts: [[540, 318], [660, 318]], lab: { x: 600, y: 292, l: ['Sample in', 'OK zone'] },
+      actions: ['Stop LOW_HEAT_TIMER', 'Clear heat override (M06)', 'Post ES_HEAT_ZONE_CHANGED (in zone) to Game'],
+      notes: 'Hysteresis: needs the knob at setpoint - 100 + 12 or more.',
+      code: 'HeatService.c:541' },
+    { id: 'H06', type: 'arrow', from: 'ok', to: 'high', event: 'Knob sample (or setpoint change) classified in the high zone', guard: 'Not in free play',
+      pts: [[860, 318], [980, 318]], lab: { x: 920, y: 292, l: ['Sample in', 'high zone'] },
+      actions: ['Start HIGH_HEAT_TIMER: 5 s', 'Post ES_HEAT_ZONE_CHANGED (out of zone) to Game'],
+      notes: 'High zone: knob above setpoint + 100 (plus 12 hysteresis to leave OK). With setpoint 0: knob above 30 counts, no hysteresis.',
+      code: 'HeatService.c:557' },
+    { id: 'H07', type: 'loop', from: 'high', to: 'high', event: 'HIGH_HEAT_TIMER expires (5 s)', guard: '',
+      pts: [[1060, 300], [1060, 268], [1130, 268], [1130, 300]], lab: { x: 1095, y: 250, l: ['HH timer', 'expires (5 s)'] },
+      actions: ['Post ES_INCREMENT_STRIKE to Game (G25: strike and buzzer)', 'Restart HIGH_HEAT_TIMER: 5 s', 'Setpoint not 0: request heat override "Lower heat!"', 'Setpoint 0 and knob already confirmed off this phase: request heat override "TURN OFF HEAT!"', 'Setpoint 0 and not yet confirmed off (Awaiting Heat Off): no override; the game main message already says "TURN OFF HEAT"'],
+      notes: 'At game start the knob is confirmed off on the first samples, so turning it up before the patty goes in gets "TURN OFF HEAT!".',
+      code: 'HeatService.c:567' },
+    { id: 'H08', type: 'arrow', from: 'high', to: 'ok', event: 'Knob sample (or setpoint change) classified in the OK zone', guard: '',
+      pts: [[980, 352], [860, 352]], lab: { x: 920, y: 378, l: ['Sample in', 'OK zone'] },
+      actions: ['Stop HIGH_HEAT_TIMER', 'Clear heat override (M06)', 'Post ES_HEAT_ZONE_CHANGED (in zone) to Game'],
+      code: 'HeatService.c:591' },
+    { id: 'H09', type: 'arrow', from: 'low', to: 'high', event: 'Knob sample classified in the high zone', guard: 'Takes priority over H05',
+      pts: [[360, 300], [360, 130], [1160, 130], [1160, 300]], lab: { x: 760, y: 130, l: ['Sample in high zone (skips OK)'] },
+      actions: ['Stop LOW_HEAT_TIMER', 'Start HIGH_HEAT_TIMER: 5 s', 'Clear heat override (M06)'],
+      notes: 'Decided from the state before the sample, so a knob that jumps across the whole OK zone in one sample comes straight here without passing through Goldilocks. No ES_HEAT_ZONE_CHANGED, since the knob was never in the zone.',
+      code: 'HeatService.c:534' },
+    { id: 'H10', type: 'arrow', from: 'high', to: 'low', event: 'Knob sample classified in the low zone', guard: 'Takes priority over H08',
+      pts: [[1010, 300], [1010, 185], [510, 185], [510, 300]], lab: { x: 760, y: 185, l: ['Sample in low zone (skips OK)'] },
+      actions: ['Stop HIGH_HEAT_TIMER', 'Start LOW_HEAT_TIMER: 5 s', 'Clear heat override (M06)'],
+      code: 'HeatService.c:584' },
+    { id: 'H11', type: 'arrow', from: 'ok', to: 'free', event: '3 knob samples in a row in the OK zone', guard: 'Cook phase = hit (after ES_HEAT_COOK_START)',
+      pts: [[790, 370], [790, 530]], lab: { x: 782, y: 505, a: 'end', l: ['Cook zone held', '3 samples'] },
+      actions: ['Cook phase = follow (free play); target = cooking setpoint (739); sample count = 0', 'Stop LOW_HEAT and HIGH_HEAT timers', 'Clear heat override (M06)', 'Post ES_HEAT_COOK_HIT to Game (G05: "FOLLOW THE DIAL")'],
+      notes: 'The code keeps the state variable at Goldilocks and marks free play with CookPhase = COOK_FOLLOW. It is drawn as its own state because none of the zone rules apply in it. The hit count runs in any zone state, but the first in-zone sample already moves Too low or Too high to Goldilocks, so in practice it fires from here.',
+      code: 'HeatService.c:454 (EnterCookFollow :913)' },
+    { id: 'H12', type: 'row', from: 'free', to: 'free', row: 'Every 40 samples: new target', event: 'Every 40th knob sample (2 s)', guard: '',
+      actions: ['New random target between 140 and 920 counts, at least 150 counts from the previous one', 'Setpoint servo moves to it (S03)'],
+      notes: 'Every sample still moves the Current Temp servo and posts ES_HEAT_KNOB_MOVED (player input) when the knob moves 20+ counts. No zones, LH/HH timers, strikes or warnings.',
+      code: 'HeatService.c:417' },
+    { id: 'H13', type: 'arrow', from: 'free', to: 'ok', event: 'ES_HEAT_DETECTION_ENABLE (setpoint) or ES_HEAT_DETECTION_DISABLE (from Game; G06 sends ENABLE 739)', guard: '',
+      pts: [[830, 530], [830, 370]], lab: { x: 838, y: 450, a: 'start', l: ['ENABLE / DISABLE', '(ends free play)'] },
+      actions: ['Cook phase = off; setpoint = event value (DISABLE = 0)', 'If the setpoint in use changed: heat-off confirmed = false', 'Re-read the knob now; Setpoint servo to the new setpoint (S03)', 'Classify against the new setpoint'],
+      notes: 'If the knob is outside the new OK zone, H03 or H06 fires in the same run, so the player can leave free play straight into Too low or Too high with a fresh 5 s timer.',
+      code: 'HeatService.c:350 to :375' },
+    { id: 'H14', type: 'arrow', dash: true, from: 'SUPER', to: 'idle', event: 'ES_HEAT_GAME_END (from Game: G20, G23, G24)', guard: 'Every state inside Heat game active',
+      pts: [[300, 330], [200, 330]], lab: { x: 250, y: 302, l: ['Game end'] },
+      actions: ['Stop LOW_HEAT and HIGH_HEAT timers', 'Clear heat override (M06, or drops a held warning, M11)', 'Cooking setpoint = 0; cook phase = off', 'Setpoint servo to 0 deg, forced (S03)'],
+      notes: 'Replaces v1 T07, T08 and T09, which had identical actions. Sampling continues, so the Current Temp servo keeps following the knob. No ES_HEAT_ZONE_CHANGED is posted.',
+      code: 'HeatService.c:385' },
+    { id: 'H15', type: 'srow', from: 'SUPER', to: 'SUPER', row: 'New setpoint (ENABLE / DISABLE / COOK_START)', event: 'ES_HEAT_DETECTION_ENABLE (setpoint), ES_HEAT_DETECTION_DISABLE, or ES_HEAT_COOK_START (setpoint)', guard: 'Any state inside. In free play, ENABLE and DISABLE are H13',
+      actions: ['Store the setpoint (DISABLE = 0; clamped to 1023)', 'COOK_START: cook phase = hit, hit count = 0. ENABLE or DISABLE: cook phase = off', 'If the setpoint in use changed: heat-off confirmed = false', 'Re-read the knob now (does not count toward the heat-off filter); update servos, post knob input, classify', 'In Too low: restart LOW_HEAT_TIMER 5 s. In Too high: restart HIGH_HEAT_TIMER 5 s (full time for the new stage)', 'The new zone can then fire H03, H05, H06, H08, H09 or H10 in the same run'],
+      notes: 'Sent by the game at G04 (COOK_START 739), G06 (ENABLE 739), G09 (ENABLE 512), G13 (ENABLE 284) and G17 (DISABLE). OK bands: cooking 639 to 839, cheese 412 to 612, veggies 184 to 384, off 0 to 30. The bands do not overlap, so the knob has to move at every stage change.',
+      code: 'HeatService.c:350 and :473' },
+    { id: 'H16', type: 'srow', from: 'SUPER', to: 'SUPER', row: 'Knob sample (every 50 ms)', event: 'HEAT_POTENTIOMETER_TIMER expires (50 ms)', guard: 'Any state inside',
+      actions: ['Restart HEAT_POTENTIOMETER_TIMER: 50 ms', 'Free play only: every 40th sample picks a new target (H12)', 'Read knob; Current Temp servo if moved 10+ counts (S02); Setpoint servo if changed (S03)', 'Heat-off filter (3 samples at 30 counts or less)', 'Knob moved 20+ counts since the last report: post ES_HEAT_KNOB_MOVED to Game (player input, G27)', 'UART trace "POT <counts> <zone>" when moved 8+ counts', 'Classify into low / OK / high with hysteresis: H03, H05, H06, H08, H09, H10', 'Setpoint 0, not yet confirmed, knob off: heat-off confirmed = true, post ES_HEAT_OFF_CONFIRMED to Game (G18; ignored in other game states)', 'Hit phase: count in-zone samples; 3 in a row is H11'],
+      code: 'HeatService.c:406 to :461' }
+  ],
+  timers: [
+    ['HEAT_POTENTIOMETER_TIMER (2)', '50 ms', 'Knob sample period, always running'],
+    ['LOW_HEAT_TIMER (3)', '5 s', 'Time allowed in Too low before a strike'],
+    ['HIGH_HEAT_TIMER (4)', '5 s', 'Time allowed in Too high before a strike'],
+    ['HEAT_SETPOINT_COOKING', '739', 'Cooking and Awaiting Seasoning (130 deg)'],
+    ['HEAT_SETPOINT_CHEESE', '512', 'Awaiting Cheese (90 deg)'],
+    ['HEAT_SETPOINT_VEGGIES', '284', 'Awaiting Veggies (50 deg)'],
+    ['Setpoint 0', '0', 'Before the patty and from Awaiting Heat Off on'],
+    ['HEAT_ZONE_HALF_WIDTH', '100', 'OK zone = setpoint +/- 100'],
+    ['HEAT_HYSTERESIS', '12', 'Counts past an edge needed to leave a zone (not at setpoint 0)'],
+    ['HEAT_OFF_BAND', '30', 'Knob counts that still count as off'],
+    ['HEAT_OFF_CONFIRM_SAMPLES', '3', 'Samples in a row for confirmed off'],
+    ['COOK_HIT_SAMPLES', '3', 'In-zone samples to start free play'],
+    ['COOK_JUMP_SAMPLES', '40', 'Samples between free-play targets (2 s)'],
+    ['COOK_TARGET_MIN / MAX', '140 / 920', 'Free-play target range; min jump 150'],
+    ['KNOB_INTERACTION_DELTA', '20', 'Counts that count as player input'],
+    ['CURRENT_TEMP_TOLERANCE', '10', 'Counts before the Current Temp servo moves']
+  ],
+  notes: [
+    'There are no separate threshold-crossing events. Each 50 ms sample is put in a zone and compared with the current state; transitions are decided from the state before the sample (the v1 crossing policy).',
+    'Strikes go to the game service as ES_INCREMENT_STRIKE, which counts them and sounds the buzzer.',
+    'Changes from v1: the game start (not "heat detection enabled") leaves Idle, into Goldilocks; ENABLE and DISABLE now change the setpoint instead of the state; game end is one superstate transition; new Cooking free play state; heat-off confirmation for the buns gate; Setpoint and Current Temp dials.'
+  ]
+},
+
+message: {
+  name: 'Message', file: 'MessageService.c', serv: 'SERV_1',
+  blurb: 'Display controller: the only module that decides what text scrolls on the dot-matrix display. Three layers, highest priority first: game override, heat override, main message. Other services call it directly with MS_ functions.',
+  size: [1060, 610],
+  aria: 'Message state machine with three states: Main message, Heat override and Game override.',
+  init: { x: 180, y: 140 },
+  supers: [],
+  states: [
+    { id: 'main', x: 60, y: 200, w: 240, h: 94, title: 'Main message', sub: ['shows main message,', '150 ms per character'], rows: ['M01'] },
+    { id: 'heat', x: 760, y: 200, w: 240, h: 114, title: 'Heat override', sub: ['shows heat warning,', '120 ms per character'], rows: ['M03', 'M04'] },
+    { id: 'game', x: 420, y: 430, w: 240, h: 154, title: 'Game override', sub: ['shows game warning, 120 ms/char;', 'a heat warning may be held'], rows: ['M09', 'M10', 'M11', 'M12'] }
+  ],
+  panels: [{ x: 660, y: 40, w: 360, title: 'Every state', rows: ['M15'] }],
+  names: { init: 'Initial', main: 'Main message', heat: 'Heat override', game: 'Game override', ANY: 'Every state' },
+  trans: [
+    { id: 'M00', type: 'arrow', from: 'init', to: 'main', event: 'InitMessageService, then ES_INIT', guard: '',
+      pts: [[180, 147], [180, 200]], lab: { x: 190, y: 172, a: 'start', l: ['Power-up'] },
+      actions: ['Main, heat and game messages = empty', 'Stop OVERRIDE_TIMER and GAME_OVERRIDE_TIMER', 'On ES_INIT: start MSG_TIMER at the main scroll step (25 ms per column)'],
+      notes: 'Init runs before any service Run function, so it cannot overwrite the message the game sets on its own ES_INIT. The display itself is cleared by the display init in main().',
+      code: 'MessageService.c:188 and :443' },
+    { id: 'M01', type: 'row', from: 'main', to: 'main', row: 'Set main message [new text]', event: 'MS_SetMessage(text)', guard: 'Text differs from the current main message',
+      actions: ['Store the main message (truncated to 56 characters)', 'Show it from the start: scroll position = 0, post ES_CLEAR_DISPLAY to LED service (L03), restart MSG_TIMER'],
+      notes: 'Same text: nothing happens and it keeps scrolling. MS_ClearHeatOverride and MS_ClearGameOverride do nothing in this state.',
+      code: 'MessageService.c:255' },
+    { id: 'M02', type: 'arrow', from: 'main', to: 'heat', event: 'MS_RequestHeatOverride(text)', guard: 'Text not empty (empty text is treated as a clear)',
+      pts: [[300, 222], [760, 222]], lab: { x: 530, y: 222, l: ['MS_RequestHeatOverride(text)'] },
+      actions: ['Store the heat warning', 'Show it from the start (ES_CLEAR_DISPLAY), scrolling 20 ms per column', 'Start OVERRIDE_TIMER: max(2 s, (length + 2) x 120 ms)'],
+      notes: 'Callers: Heat H04 "Increase heat!", H07 "Lower heat!" or "TURN OFF HEAT!".',
+      code: 'MessageService.c:307' },
+    { id: 'M03', type: 'row', from: 'heat', to: 'heat', row: 'Request heat override', event: 'MS_RequestHeatOverride(text)', guard: '',
+      actions: ['Different text: store it and show it from the start', 'Same text: keep scrolling where it is', 'Either way: restart OVERRIDE_TIMER (full duration)'],
+      code: 'MessageService.c:314' },
+    { id: 'M04', type: 'row', from: 'heat', to: 'heat', row: 'Set main message', event: 'MS_SetMessage(text)', guard: '',
+      actions: ['Store the main message only; the heat warning stays on the display'],
+      notes: 'The latest main message is shown when the override ends.',
+      code: 'MessageService.c:262' },
+    { id: 'M05', type: 'arrow', from: 'heat', to: 'main', event: 'OVERRIDE_TIMER expires', guard: '',
+      pts: [[760, 250], [300, 250]], lab: { x: 530, y: 250, l: ['OVERRIDE_TIMER expires'] },
+      actions: ['Stop OVERRIDE_TIMER', 'Clear the heat warning', 'Show the latest main message from the start (ES_CLEAR_DISPLAY)'],
+      code: 'MessageService.c:451 (EndHeatOverride :588)' },
+    { id: 'M06', type: 'arrow', from: 'heat', to: 'main', event: 'MS_ClearHeatOverride()', guard: '',
+      pts: [[760, 278], [300, 278]], lab: { x: 530, y: 278, l: ['MS_ClearHeatOverride()'] },
+      actions: ['Stop OVERRIDE_TIMER', 'Clear the heat warning', 'Show the latest main message from the start (ES_CLEAR_DISPLAY)'],
+      notes: 'Called by the Heat service at H05, H08, H09, H10, H11 and H14. Covers v1 D06 and D07 (heat detection disabled), which are now the same call.',
+      code: 'MessageService.c:335' },
+    { id: 'M07', type: 'arrow', from: 'main', to: 'game', event: 'MS_RequestGameOverride(text)', guard: 'Text not empty (empty text is treated as a clear)',
+      pts: [[150, 294], [150, 460], [420, 460]], lab: { x: 285, y: 460, l: ['MS_RequestGameOverride(text)'] },
+      actions: ['Store the game warning', 'Show it from the start (ES_CLEAR_DISPLAY), scrolling 20 ms per column', 'Start GAME_OVERRIDE_TIMER: max(2 s, (length + 2) x 120 ms)'],
+      notes: 'Callers: Game G01 "TURN OFF HEAT!", G03 / G10 / G14 / G19 "TOO SLOW!" (2 s), G26 "WRONG INGREDIENT" (2.16 s) or "HEAT OFF FIRST!".',
+      code: 'MessageService.c:375' },
+    { id: 'M08', type: 'arrow', from: 'heat', to: 'game', event: 'MS_RequestGameOverride(text)', guard: 'Text not empty',
+      pts: [[850, 314], [850, 460], [660, 460]], lab: { x: 755, y: 460, l: ['Request game', 'override(text)'] },
+      actions: ['Stop OVERRIDE_TIMER; the heat warning is kept as held', 'Store the game warning', 'Show it from the start (ES_CLEAR_DISPLAY)', 'Start GAME_OVERRIDE_TIMER: max(2 s, (length + 2) x 120 ms)'],
+      notes: 'The held heat warning gets a full override of its own when the game override ends (M13).',
+      code: 'MessageService.c:377' },
+    { id: 'M09', type: 'row', from: 'game', to: 'game', row: 'Request game override', event: 'MS_RequestGameOverride(text)', guard: '',
+      actions: ['Different text: store it and show it from the start', 'Same text: keep scrolling where it is', 'Either way: restart GAME_OVERRIDE_TIMER'],
+      code: 'MessageService.c:386' },
+    { id: 'M10', type: 'row', from: 'game', to: 'game', row: 'Request heat override (held)', event: 'MS_RequestHeatOverride(text)', guard: '',
+      actions: ['Store the heat warning as held; the display does not change and no timer runs'],
+      notes: 'The Heat service cannot end a game override.',
+      code: 'MessageService.c:298' },
+    { id: 'M11', type: 'row', from: 'game', to: 'game', row: 'Clear heat override (drop held)', event: 'MS_ClearHeatOverride()', guard: '',
+      actions: ['Drop the held heat warning, if any; the display does not change'],
+      code: 'MessageService.c:341' },
+    { id: 'M12', type: 'row', from: 'game', to: 'game', row: 'Set main message', event: 'MS_SetMessage(text)', guard: '',
+      actions: ['Store the main message only; the game warning stays on the display'],
+      code: 'MessageService.c:262' },
+    { id: 'M13', type: 'arrow', from: 'game', to: 'heat', event: 'GAME_OVERRIDE_TIMER expires, or MS_ClearGameOverride()', guard: 'A heat warning is held',
+      pts: [[660, 505], [900, 505], [900, 314]], lab: { x: 780, y: 505, l: ['Game timer expires', 'or clear [heat held]'] },
+      actions: ['Stop GAME_OVERRIDE_TIMER', 'Clear the game warning', 'Show the held heat warning from the start (ES_CLEAR_DISPLAY)', 'Start OVERRIDE_TIMER: full duration for the heat warning'],
+      code: 'MessageService.c:461 (EndGameOverride :600, ShowHeatOverride :618)' },
+    { id: 'M14', type: 'arrow', from: 'game', to: 'main', event: 'GAME_OVERRIDE_TIMER expires, or MS_ClearGameOverride()', guard: 'No heat warning held',
+      pts: [[420, 505], [110, 505], [110, 294]], lab: { x: 265, y: 505, l: ['Game timer expires or', 'clear [nothing held]'] },
+      actions: ['Stop GAME_OVERRIDE_TIMER', 'Clear the game warning', 'Show the latest main message from the start (ES_CLEAR_DISPLAY)'],
+      notes: 'The game calls MS_ClearGameOverride at G02, G20, G23 and G24.',
+      code: 'MessageService.c:461 (EndGameOverride :600)' },
+    { id: 'M15', type: 'arow', from: 'ANY', to: 'ANY', row: 'MSG_TIMER expires: send the next column to the LED service', event: 'MSG_TIMER expires (one scroll step)', guard: '',
+      actions: ['Restart MSG_TIMER: 25 ms per column for the main message, 20 ms for either override', 'Text of the current state is empty: send nothing', 'After the text plus 2 blank characters, wrap back to the start', 'Post ES_COLUMN_ARRIVED to LED service: character in the low byte, column 0 to 5 in the high byte (L01)'],
+      notes: 'SMOOTH_SCROLL = 1 in this build. With 0 it would post one ES_CHAR_ARRIVED per character instead (L02).',
+      code: 'MessageService.c:470' }
+  ],
+  timers: [
+    ['MSG_TIMER (15)', '25 / 20 ms', 'One scroll column: main 150 ms per char, overrides 120 ms per char, 6 columns per char'],
+    ['OVERRIDE_TIMER (5)', '2 s min', 'Heat warning: max(2 s, (length + 2) x 120 ms)'],
+    ['GAME_OVERRIDE_TIMER (8)', '2 s min', 'Game warning: same formula'],
+    ['MS_MAX_MSG_LEN', '56', 'Longer messages are truncated'],
+    ['LOOP_GAP_CHARS', '2', 'Blanks between repeats']
+  ],
+  notes: [
+    'The MS_ functions are direct calls, not events. That is safe because the framework runs one service to completion at a time.',
+    'Every change of the text on the display clears the display and starts the new text from its first character. Ending an override shows the next layer down: the held heat warning, then the latest main message.',
+    'Stale timeouts (less than 10 ms after a restart) are ignored.',
+    'Changes from v1: new Game override state on top; heat warnings are held during a game override; v1 D07 is now the same MS_ClearHeatOverride call as D06.'
+  ]
+},
+
+led: {
+  name: 'LED', file: 'LEDService.c', serv: 'SERV_0',
+  blurb: 'Drives the 4-module MAX7219 dot-matrix display. Adds columns or characters to the display buffer and pushes the buffer out one row per event, so other services can run between rows.',
+  size: [980, 340],
+  aria: 'LED service state machine with two states, Idle and Updating.',
+  init: { x: 180, y: 95 },
+  supers: [],
+  states: [
+    { id: 'idle', x: 60, y: 160, w: 240, h: 140, title: 'Idle', sub: ['UpdatingDisplay = false'] },
+    { id: 'upd', x: 640, y: 160, w: 280, h: 140, title: 'Updating', sub: ['UpdatingDisplay = true;', 'one display row per event'], rows: ['L04', 'L05', 'L06'] }
+  ],
+  panels: [],
+  names: { init: 'Initial', idle: 'Idle', upd: 'Updating' },
+  trans: [
+    { id: 'L00', type: 'arrow', from: 'init', to: 'idle', event: 'InitLEDService, then ES_INIT', guard: '',
+      pts: [[180, 102], [180, 160]], lab: { x: 190, y: 128, a: 'start', l: ['Power-up'] },
+      actions: ['Clear the terminal and print the boot banner (build date and time)', 'Set up the deferral queue (room for 3 events)', 'Post ES_INIT to self (no action when it arrives)'],
+      notes: 'There is no state enum: the UpdatingDisplay flag is the state. The display hardware is set up in main() before the framework starts.',
+      code: 'LEDService.c:96' },
+    { id: 'L01', type: 'arrow', from: 'idle', to: 'upd', event: 'ES_COLUMN_ARRIVED (from Message, M15)', guard: 'Rows remain after the first step (always, 8 rows)',
+      pts: [[300, 190], [640, 190]], lab: { x: 470, y: 190, l: ['ES_COLUMN_ARRIVED'] },
+      actions: ['Scroll the display buffer 1 column left', 'Add the given column of the character at the right edge', 'Send row 0 (DM_TakeDisplayUpdateStep)', 'UpdatingDisplay = true; post ES_DISPLAY_CHAR to self'],
+      code: 'LEDService.c:205' },
+    { id: 'L02', type: 'arrow', from: 'idle', to: 'upd', event: 'ES_CHAR_ARRIVED', guard: 'Only sent when SMOOTH_SCROLL = 0 (not in this build)',
+      pts: [[300, 218], [640, 218]], lab: { x: 470, y: 218, l: ['ES_CHAR_ARRIVED (unused)'] },
+      actions: ['First character after a clear: no scroll, FirstLetter = false. Otherwise scroll the buffer 6 columns left', 'Add the character at the right edge', 'Send row 0', 'UpdatingDisplay = true; post ES_DISPLAY_CHAR to self'],
+      code: 'LEDService.c:173' },
+    { id: 'L03', type: 'arrow', from: 'idle', to: 'upd', event: 'ES_CLEAR_DISPLAY (from Message, on every text change)', guard: '',
+      pts: [[300, 246], [640, 246]], lab: { x: 470, y: 246, l: ['ES_CLEAR_DISPLAY'] },
+      actions: ['Clear the display buffer', 'FirstLetter = true', 'Send row 0', 'UpdatingDisplay = true; post ES_DISPLAY_CHAR to self'],
+      code: 'LEDService.c:231' },
+    { id: 'L04', type: 'row', from: 'upd', to: 'upd', row: 'Display step [rows left]', event: 'ES_DISPLAY_CHAR (posted to self)', guard: 'Rows remain after this one',
+      actions: ['Send the next row', 'Post ES_DISPLAY_CHAR to self'],
+      code: 'LEDService.c:259' },
+    { id: 'L05', type: 'row', from: 'upd', to: 'upd', row: 'Display step [last row]', event: 'ES_DISPLAY_CHAR (posted to self)', guard: 'This was the last row',
+      actions: ['Post ES_DISPLAY_DONE to self (L07)'],
+      code: 'LEDService.c:266' },
+    { id: 'L06', type: 'row', from: 'upd', to: 'upd', row: 'Column / char / clear: defer', event: 'ES_COLUMN_ARRIVED, ES_CHAR_ARRIVED or ES_CLEAR_DISPLAY', guard: '',
+      actions: ['Put the event in the deferral queue', 'Queue full: the event is lost (a debug line is printed for columns and clears)'],
+      code: 'LEDService.c:191, :221, :247' },
+    { id: 'L07', type: 'arrow', from: 'upd', to: 'idle', event: 'ES_DISPLAY_DONE (posted to self)', guard: '',
+      pts: [[640, 280], [300, 280]], lab: { x: 470, y: 280, l: ['ES_DISPLAY_DONE'] },
+      actions: ['UpdatingDisplay = false', 'Recall deferred events (ES_RecallEvents)'],
+      notes: 'ES_RecallEvents takes deferred events oldest first and posts each one to the front of the queue (ES_PostToServiceLIFO), so when two or more are deferred they run newest first. The file header says they run in arrival order. Usually at most one event is deferred: a redraw takes about 5 ms and columns arrive every 20 to 25 ms.',
+      code: 'LEDService.c:274; ES_DeferRecall.c:56' }
+  ],
+  timers: [
+    ['Timers', 'none', 'Paced by the Message service and by self-posted events'],
+    ['Deferral queue', '3', 'Events held while a redraw is running'],
+    ['FONT_CHAR_WIDTH', '6', 'Columns per character (5 + gap)']
+  ],
+  notes: [
+    'One redraw is 8 row events (8 rows x 64 bits over SPI at 100 kHz, about 5 ms in total).',
+    'ES_DISPLAY_CHAR and ES_DISPLAY_DONE never arrive in Idle, because only this service posts them, while updating.',
+    'New in v2: v1 had no diagram for this service.'
+  ]
+},
+
+servo: {
+  name: 'Servo', file: 'ServoService.c', serv: 'SERV_4',
+  blurb: 'Sole owner of the four servo PWM channels (Timer2, 50 Hz). Other services post a target angle and this service turns it into a pulse width with each servo calibration. Runs the placeholder treat dispense.',
+  size: [960, 450],
+  aria: 'Servo service state machine with two states, Ready and Dispensing.',
+  init: { x: 180, y: 105 },
+  supers: [],
+  states: [
+    { id: 'ready', x: 60, y: 170, w: 240, h: 100, title: 'Ready', sub: ['Dispensing = false;', 'dispense servo at rest (0 deg)'] },
+    { id: 'disp', x: 640, y: 170, w: 260, h: 100, title: 'Dispensing', sub: ['Dispensing = true;', 'dispense servo open (90 deg)'], rows: ['S05'] }
+  ],
+  panels: [{ x: 60, y: 320, w: 840, title: 'Every state', rows: ['S01', 'S02', 'S03'] }],
+  names: { init: 'Initial', ready: 'Ready', disp: 'Dispensing', ANY: 'Every state' },
+  trans: [
+    { id: 'S00', type: 'arrow', from: 'init', to: 'ready', event: 'InitServoService, then ES_INIT', guard: '',
+      pts: [[180, 112], [180, 170]], lab: { x: 190, y: 140, a: 'start', l: ['Power-up'] },
+      actions: ['Dispensing = false', 'Timer, Current Temp and Setpoint servos to 0 deg', 'Dispense servo to rest (0 deg)', 'Post ES_INIT to self (no action when it arrives)'],
+      notes: 'HW_InitAll() has already set up the PWM channels at 0 duty, so the servos are limp until this runs. There is no state enum: the Dispensing flag is the state.',
+      code: 'ServoService.c:96' },
+    { id: 'S01', type: 'arow', from: 'ANY', to: 'ANY', row: 'ES_SERVO_TIMER_SET(angle): Timer servo M1 (OC1, RB15) to angle', event: 'ES_SERVO_TIMER_SET (angle) from Game: G02, Welcome entry, G29', guard: '',
+      actions: ['Clamp the angle to 180 deg', 'Pulse width = 1450 + (6250 - 1450) x angle / 180 ticks (2.5 MHz) on the Timer servo channel'],
+      code: 'ServoService.c:136' },
+    { id: 'S02', type: 'arow', from: 'ANY', to: 'ANY', row: 'ES_SERVO_CURRENT_TEMP_SET(angle): Temperature servo M2 (RB11) to angle', event: 'ES_SERVO_CURRENT_TEMP_SET (angle) from Heat: H00, H01, H16', guard: '',
+      actions: ['Clamp the angle to 180 deg', 'Pulse width from the Temperature servo calibration'],
+      code: 'ServoService.c:140' },
+    { id: 'S03', type: 'arow', from: 'ANY', to: 'ANY', row: 'ES_SERVO_SETPOINT_SET(angle): Temperature zone servo M3 (RB10) to angle', event: 'ES_SERVO_SETPOINT_SET (angle) from Heat: H02, H12 to H16', guard: '',
+      actions: ['Clamp the angle to 180 deg', 'Pulse width from the Temperature zone servo calibration'],
+      code: 'ServoService.c:144' },
+    { id: 'S04', type: 'arrow', from: 'ready', to: 'disp', event: 'ES_DISPENSE_TREAT (from Game, G21)', guard: '',
+      pts: [[300, 205], [640, 205]], lab: { x: 470, y: 205, l: ['ES_DISPENSE_TREAT'] },
+      actions: ['Dispense servo M4 (RA2) to 90 deg', 'Start DISPENSE_SERVO_ACTUATION_TIMER: 1 s', 'Dispensing = true'],
+      notes: 'Placeholder motion: the real dispense mechanism is not decided yet.',
+      code: 'ServoService.c:148' },
+    { id: 'S05', type: 'row', from: 'disp', to: 'disp', row: 'Dispense again: restart hold', event: 'ES_DISPENSE_TREAT', guard: '',
+      actions: ['Dispense servo to 90 deg', 'Restart DISPENSE_SERVO_ACTUATION_TIMER: 1 s'],
+      notes: 'The game sends one dispense per Result, so this does not happen in practice. There is no stale-timeout guard here, so if it did, the hold could end early.',
+      code: 'ServoService.c:148' },
+    { id: 'S06', type: 'arrow', from: 'disp', to: 'ready', event: 'DISPENSE_SERVO_ACTUATION_TIMER expires (1 s)', guard: 'Dispensing = true',
+      pts: [[640, 240], [300, 240]], lab: { x: 470, y: 240, l: ['Dispense timer expires (1 s)'] },
+      actions: ['Dispense servo to rest (0 deg)', 'Dispensing = false'],
+      notes: 'In Ready this timeout is ignored.',
+      code: 'ServoService.c:159' }
+  ],
+  timers: [
+    ['DISPENSE_SERVO_ACTUATION_TIMER (13)', '1 s', 'Dispense hold (placeholder)'],
+    ['Pulse width at 0 deg', '1450', '0.58 ms; below about 1350 the Timer servo hits its end stop'],
+    ['Pulse width at 180 deg', '6250', '2.5 ms; uncalibrated guess for all four servos'],
+    ['DISPENSE_OPEN_ANGLE', '90 deg', 'Placeholder']
+  ],
+  notes: [
+    'Positional servos hold their angle while pulses continue, so only the dispense needs a timer.',
+    'New in v2: v1 had no diagram for this service.'
+  ]
+}
+};
+const ORDER = ['game', 'heat', 'message', 'led', 'servo'];
+const KIND = { arrow: 'State change', loop: 'Loop: timer expires and restarts', row: 'Internal transition', srow: 'Internal transition, every state inside the superstate', arow: 'Internal transition, every state' };
+
+/* --------------------------------------------------------------------- */
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let curKey = null, selId = null, fit = false;
+try { fit = localStorage.getItem('ksd-fit') === '1'; } catch (e) {}
+
+function tById(key, id) { return DATA[key].trans.find(t => t.id === id); }
+function nameOf(d, k) { return d.names[k] || k; }
+
+function rowEl(key, id, x, y, w) {
+  const t = tById(key, id);
+  return `<g class="row" data-id="${id}" tabindex="0" role="button" aria-label="${id}: ${esc(t.event)}">` +
+    `<rect class="row-r" x="${x}" y="${y}" width="${w}" height="18" rx="3"/>` +
+    `<text class="row-t" x="${x + 6}" y="${y + 13}"><tspan class="tid">${id}</tspan> · ${esc(t.row)}</text></g>`;
+}
+
+function stateEl(key, st) {
+  const { x, y, w, h } = st, cx = x + w / 2, sub = st.sub || [], rows = st.rows || [];
+  let s = `<g class="st"><rect class="st-r" x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/>`;
+  if (!rows.length) {
+    const ty = y + h / 2 + 5 - 7 * sub.length;
+    s += `<text class="st-t" x="${cx}" y="${ty}" text-anchor="middle">${esc(st.title)}</text>`;
+    sub.forEach((l, i) => { s += `<text class="st-s" x="${cx}" y="${ty + 14 * (i + 1)}" text-anchor="middle">${esc(l)}</text>`; });
+  } else {
+    s += `<text class="st-t" x="${cx}" y="${y + 24}" text-anchor="middle">${esc(st.title)}</text>`;
+    sub.forEach((l, i) => { s += `<text class="st-s" x="${cx}" y="${y + 24 + 14 * (i + 1)}" text-anchor="middle">${esc(l)}</text>`; });
+    const dy = y + 34 + 14 * sub.length;
+    s += `<line class="st-div" x1="${x + 8}" x2="${x + w - 8}" y1="${dy}" y2="${dy}"/>`;
+    rows.forEach((id, i) => { s += rowEl(key, id, x + 6, dy + 3 + 20 * i, w - 12); });
+  }
+  return s + '</g>';
+}
+
+function panelEl(key, p) {
+  const h = 30 + 20 * p.rows.length + 6;
+  let s = `<g class="pn"><rect class="pn-r" x="${p.x}" y="${p.y}" width="${p.w}" height="${h}" rx="8"/>` +
+    `<text class="pn-t" x="${p.x + 12}" y="${p.y + 19}">${esc(p.title)}</text>`;
+  p.rows.forEach((id, i) => { s += rowEl(key, id, p.x + 6, p.y + 28 + 20 * i, p.w - 12); });
+  return s + '</g>';
+}
+
+function labelEl(t) {
+  const L = t.lab, a = L.a || 'middle', n = L.l.length;
+  const y0 = L.y - (n - 1) * 7 + 4;
+  let txt = '';
+  L.l.forEach((line, i) => {
+    txt += `<tspan x="${L.x}" y="${y0 + 14 * i}">` + (i === 0 ? `<tspan class="tid">${t.id}</tspan> · ` : '') + esc(line) + '</tspan>';
+  });
+  return `<g class="tl" data-id="${t.id}" tabindex="0" role="button" aria-label="${t.id}: ${esc(t.event)}"><rect class="tl-r" rx="4"/><text class="tl-t" text-anchor="${a}">${txt}</text></g>`;
+}
+
+function svgFor(key) {
+  const d = DATA[key], [W, H] = d.size;
+  const pathD = pts => 'M' + pts.map(p => p.join(' ')).join(' L');
+  let s = `<svg class="sd" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(d.aria)}" xmlns="http://www.w3.org/2000/svg">` +
+    `<defs><marker id="mk-${key}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>` +
+    `<marker id="mh-${key}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="mk-hi" d="M0,0 L10,5 L0,10 z"/></marker></defs>`;
+  d.supers.forEach(sp => {
+    s += `<rect class="super-r" x="${sp.x}" y="${sp.y}" width="${sp.w}" height="${sp.h}" rx="14"/>` +
+      `<text class="super-t" x="${sp.x + 20}" y="${sp.y + 28}">${esc(sp.title)}</text>` +
+      `<text class="super-s" x="${sp.x + 20}" y="${sp.y + 46}">${esc(sp.sub)}</text>`;
+  });
+  d.trans.filter(t => t.pts).forEach(t => {
+    const pd = pathD(t.pts);
+    s += `<g class="tr" data-id="${t.id}"><path class="hit" d="${pd}"/><path class="edge${t.dash ? ' dash' : ''}" d="${pd}" marker-end="url(#mk-${key})"/></g>`;
+  });
+  s += `<circle class="init" cx="${d.init.x}" cy="${d.init.y}" r="7"/>`;
+  d.states.forEach(st => { s += stateEl(key, st); });
+  (d.panels || []).forEach(p => { s += panelEl(key, p); });
+  d.trans.filter(t => t.lab).forEach(t => { s += labelEl(t); });
+  return s + '</svg>';
+}
+
+function sizeLabels(root) {
+  root.querySelectorAll('.tl').forEach(g => {
+    const b = g.querySelector('text').getBBox(), r = g.querySelector('rect');
+    r.setAttribute('x', b.x - 6); r.setAttribute('y', b.y - 3);
+    r.setAttribute('width', b.width + 12); r.setAttribute('height', b.height + 6);
+  });
+}
+
+function renderTabs() {
+  document.getElementById('tabs').innerHTML = ORDER.map(k => {
+    const d = DATA[k];
+    return `<button class="tab" role="tab" id="tab-${k}" aria-selected="${k === curKey}" data-key="${k}" type="button"><b>${d.name}</b><small>${d.file} · ${d.serv}</small></button>`;
+  }).join('');
+}
+
+function render(key) {
+  curKey = key; selId = null;
+  const d = DATA[key];
+  renderTabs();
+  const rowsHtml = d.trans.map(t => `<tr data-id="${t.id}" tabindex="0"><td>${t.id}</td><td class="kind">${KIND[t.type]}</td><td>${esc(nameOf(d, t.from))}</td><td>${esc(nameOf(d, t.to))}</td><td>${esc(t.event)}</td><td>${t.guard ? esc(t.guard) : '<span class="kind">none</span>'}</td></tr>`).join('');
+  const kv = d.timers.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
+  document.getElementById('panel').innerHTML =
+    `<div class="svc-head"><div><h2>${d.name} service</h2><p>${esc(d.blurb)}</p></div>` +
+    `<button class="btn" id="fit-btn" type="button" aria-pressed="${fit}">${fit ? 'Show at full size' : 'Fit to width'}</button></div>` +
+    `<div class="sheet${fit ? ' fit' : ''}" id="sheet" style="margin-top:12px">${svgFor(key)}</div>` +
+    `<div class="below" style="margin-top:20px"><div class="card"><h3>All transitions (${d.trans.length})</h3><div class="tbl-wrap"><table class="tt"><thead><tr><th>ID</th><th>Kind</th><th>From</th><th>To</th><th>Event</th><th>Guard</th></tr></thead><tbody>${rowsHtml}</tbody></table></div></div>` +
+    `<div><div class="card"><h3>Timers and constants</h3><div class="tbl-wrap"><table class="kv"><tbody>${kv}</tbody></table></div></div>` +
+    `<div class="card"><h3>Notes</h3><ul class="notes">${d.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div></div></div>`;
+  sizeLabels(document.getElementById('sheet'));
+  try { document.fonts.ready.then(() => { const sh = document.getElementById('sheet'); if (sh) sizeLabels(sh); }); } catch (e) {}
+  closeDrawer(true);
+}
+
+function mark(id, cls, on) {
+  document.querySelectorAll(`#panel [data-id="${id}"]`).forEach(el => el.classList.toggle(cls, on));
+  if (cls === 'sel') document.querySelectorAll(`#panel .tr[data-id="${id}"] .edge`).forEach(p => p.setAttribute('marker-end', `url(#${on ? 'mh' : 'mk'}-${curKey})`));
+}
+
+function openT(id) {
+  const d = DATA[curKey], t = tById(curKey, id);
+  if (!t) return;
+  if (selId) mark(selId, 'sel', false);
+  selId = id; mark(id, 'sel', true);
+  document.getElementById('dr-id').textContent = id;
+  document.getElementById('dr-type').textContent = KIND[t.type];
+  const same = t.from === t.to;
+  const fromTo = same ? esc(nameOf(d, t.from)) + ' (stays)' : esc(nameOf(d, t.from)) + ' &rarr; ' + esc(nameOf(d, t.to));
+  document.getElementById('dr-body').innerHTML =
+    `<dl><dt>${same ? 'In' : 'From / to'}</dt><dd>${fromTo}</dd><dt>Event</dt><dd>${esc(t.event)}</dd><dt>Guard</dt><dd>${t.guard ? esc(t.guard) : 'none'}</dd></dl>` +
+    `<div><h4>Actions, in order</h4><ol>${t.actions.map(a => `<li>${esc(a)}</li>`).join('')}</ol></div>` +
+    (t.notes ? `<div><h4>Notes</h4><p>${esc(t.notes)}</p></div>` : '') +
+    `<div><h4>Code</h4><div class="dr-code">ProjectSource/${esc(t.code)}</div></div>`;
+  const i = d.trans.indexOf(t);
+  document.getElementById('dr-prev').disabled = i === 0;
+  document.getElementById('dr-next').disabled = i === d.trans.length - 1;
+  const dr = document.getElementById('drawer');
+  dr.hidden = false;
+  try { history.replaceState(null, '', '#' + curKey + '-' + id.toLowerCase()); } catch (e) {}
+}
+
+function closeDrawer(silent) {
+  if (selId) mark(selId, 'sel', false);
+  selId = null;
+  document.getElementById('drawer').hidden = true;
+  if (!silent) { try { history.replaceState(null, '', '#' + curKey); } catch (e) {} }
+}
+
+function step(dir) {
+  const tr = DATA[curKey].trans, i = tr.findIndex(t => t.id === selId);
+  const n = tr[i + dir];
+  if (n) openT(n.id);
+}
+
+function fromHash() {
+  const h = (location.hash || '').slice(1).toLowerCase();
+  const [k, tid] = h.split('-');
+  const key = ORDER.includes(k) ? k : 'game';
+  if (key !== curKey) render(key);
+  if (tid) openT(tid.toUpperCase()); else closeDrawer(true);
+}
+
+document.addEventListener('click', e => {
+  const tab = e.target.closest('.tab');
+  if (tab) { location.hash = tab.dataset.key; return; }
+  if (e.target.closest('#fit-btn')) {
+    fit = !fit; try { localStorage.setItem('ksd-fit', fit ? '1' : '0'); } catch (err) {}
+    const sh = document.getElementById('sheet'); sh.classList.toggle('fit', fit);
+    const b = document.getElementById('fit-btn'); b.textContent = fit ? 'Show at full size' : 'Fit to width'; b.setAttribute('aria-pressed', fit);
+    return;
+  }
+  const hit = e.target.closest('#panel [data-id]');
+  if (hit) { openT(hit.dataset.id); return; }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !document.getElementById('drawer').hidden) { closeDrawer(); return; }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('#panel [data-id]')) { e.preventDefault(); openT(e.target.dataset.id); }
+});
+document.addEventListener('mouseover', e => {
+  const el = e.target.closest('#panel [data-id]');
+  document.querySelectorAll('#panel .hov').forEach(x => x.classList.remove('hov'));
+  if (el) mark(el.dataset.id, 'hov', true);
+});
+document.getElementById('dr-close').addEventListener('click', () => closeDrawer());
+document.getElementById('dr-prev').addEventListener('click', () => step(-1));
+document.getElementById('dr-next').addEventListener('click', () => step(1));
+window.addEventListener('hashchange', fromHash);
+fromHash();
+</script>
