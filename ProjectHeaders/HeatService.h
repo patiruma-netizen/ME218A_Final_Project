@@ -33,4 +33,8 @@ ES_Event_t RunHeatService(ES_Event_t ThisEvent);
 // (the game checks it when start is pressed).
 bool HS_IsHeatOff(void);
 
+// True if the knob is in the OK zone for the current setpoint (the heat
+// state the strike logic uses). Later changes: ES_HEAT_ZONE_CHANGED.
+bool HS_IsInZone(void);
+
 #endif /* HeatService_H */

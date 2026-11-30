@@ -13,8 +13,12 @@
 
    Each ingredient step runs a timer. If the timer runs out before the
    ingredient is detected, the player gets a strike, the buzzer pulses,
-   "TOO SLOW!" ("SEASON FASTER!" for seasoning) is shown as a game
-   override, and the timer restarts (self-transition).
+   "TOO SLOW!" is shown as a game override, and the timer restarts
+   (self-transition).
+
+   Seasoning is a fixed 10 s window: press the button exactly N times
+   (random 2-5, "SEASON N TIMES"). At the end: "NICE!", or a strike and
+   "OVERSEASONED" / "UNDERSEASONED", shown for 2.5 s, then cheese.
 
    Wrong ingredient: in any active step, an IR token the step is not
    waiting for is a strike + "WRONG INGREDIENT" game override
@@ -121,7 +125,11 @@
 // All durations are tentative (diagram page 3).
 #define PATTY_TIME_MS       10000 // 10 seconds
 #define COOKING_TIME_MS    20000 // 20 seconds: hit the zone, then free play
-#define SEASONING_TIME_MS   10000 // 10 seconds
+#define SEASONING_TIME_MS   10000 // 10 s seasoning window (always full length)
+#define SEASON_RESULT_MS     2500 // result message, then cheese ("UNDERSEASONED"
+                                  // needs ~2.25 s to scroll through once)
+#define SEASON_MIN_PRESSES      2 // required presses: random in MIN..MAX
+#define SEASON_MAX_PRESSES      5
 #define CHEESE_TIME_MS      12000 // 12 seconds
 #define VEGGIES_TIME_MS     12000 // 12 seconds
 #define BUNS_TIME_MS        10000 // 10 seconds
@@ -151,7 +159,13 @@
 // Game warnings (MessageService game override, shown over everything)
 #define MSG_WRONG_INGREDIENT "WRONG INGREDIENT"
 #define MSG_TOO_SLOW         "TOO SLOW!"
-#define MSG_SEASON_FASTER    "SEASON FASTER!"
+// Seasoning window result (shown for SEASON_RESULT_MS before cheese)
+#define MSG_SEASON_NICE      "NICE!"
+#define MSG_OVERSEASONED     "OVERSEASONED"
+#define MSG_UNDERSEASONED    "UNDERSEASONED"
+// Cheese / veggies token in early: depends on the heat zone (kept live)
+#define MSG_LET_IT_COOK      "NICE! LET IT COOK!"
+#define MSG_CHECK_HEAT       "NICE! CHECK HEAT!"
 #define MSG_HEAT_OFF_FIRST   "HEAT OFF FIRST!" // bun during Awaiting Heat Off
 #define MSG_TURN_OFF_HEAT    "TURN OFF HEAT!"  // start pressed, knob not off
 // Cooking: before / after the knob reaches the zone
@@ -178,6 +192,7 @@ typedef enum
   WaitingForPatty,
   Cooking,
   AwaitingSeasoning,
+  SeasoningResult,
   AwaitingCheese,
   AwaitingVeggies,
   AwaitingHeatOff,
@@ -236,7 +251,11 @@ static void BuzzerOn(void);
 static void BuzzerOff(void);
 static void SetMainMessage(const char *pMessage);
 static void ShowIngredientPrompt(Ingredient_t Which);
+static void EnterSeasoningWindow(void);
 static void EnterCheeseStage(void);
+static void ShowEarlyIngredientMessage(void);
+static void SeedGameRandom(void);
+static uint32_t NextGameRandom(void);
 static void EnterVeggiesStage(void);
 static void EnterHeatOffStage(void);
 static void EnterBunsStage(void);
@@ -271,6 +290,11 @@ static char PromptMsg[MS_MAX_MSG_LEN + 1];
 // StageIngredientIn - the ingredient was detected before that (latched)
 static bool StageTimerDone = false;
 static bool StageIngredientIn = false;
+// Seasoning window: presses required (random each game) and counted
+static uint8_t SeasonTarget = SEASON_MIN_PRESSES;
+static uint8_t SeasonCount = 0;
+// xorshift32 state for game randomness (seeded at every start press)
+static uint32_t GameRandState = 0x6C8E9CF5u;
 // ES_Timer_GetTime() value when each timer was last started (see
 // StartGameTimer / IsTimeoutFor)
 static uint16_t TimerStartTime[NUM_ES_TIMERS];
@@ -444,6 +468,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       else if (ThisEvent.EventType == ES_START_PRESS)   // T01
       {
         MS_ClearGameOverride(); // drop a "TURN OFF HEAT!" from a blocked start
+        SeedGameRandom();       // start-press time: different every game
         SetLED(PATTY_LED, true);
         StartGameTimer(GENERAL_TIMER, PATTY_TIME_MS);
         StartGameTimer(INACTIVITY_TIMER, INACTIVITY_TIME_MS);
@@ -487,9 +512,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
         // Back to the fixed cooking setpoint with normal heat rules for
         // seasoning (also ends free play in the heat service)
         PostHeatSetpoint(HEAT_SETPOINT_COOKING);
-        StartGameTimer(GENERAL_TIMER, SEASONING_TIME_MS);
-        SetMainMessage("Season your patty");
-        SetGameState(AwaitingSeasoning);
+        EnterSeasoningWindow();
       }
       else if (ThisEvent.EventType == ES_HEAT_COOK_HIT)
       {
@@ -498,16 +521,42 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
     }
     break;
 
+    // Seasoning window: always SEASONING_TIME_MS. Press exactly
+    // SeasonTarget times (2-5, random); presses are only counted here.
     case AwaitingSeasoning:
     {
-      if (StepTimeout)   // T05
+      if (StepTimeout)   // T05: window over, judge the count
       {
-        StartGameTimer(GENERAL_TIMER, SEASONING_TIME_MS);
-        AddStrike();
-        // Temporary warning; "Season your patty" stays the main message
-        ShowGameWarning(MSG_SEASON_FASTER);
+        const char *pResult;
+        if (SeasonCount == SeasonTarget)
+        {
+          pResult = MSG_SEASON_NICE;
+        }
+        else
+        {
+          AddStrike();
+          pResult = (SeasonCount > SeasonTarget) ? MSG_OVERSEASONED
+                                                 : MSG_UNDERSEASONED;
+        }
+        LOG("SEA %u/%u\r\n", (unsigned)SeasonCount, (unsigned)SeasonTarget);
+        SetMainMessage(pResult);
+        StartGameTimer(GENERAL_TIMER, SEASON_RESULT_MS);
+        SetGameState(SeasoningResult);
       }
-      else if (ThisEvent.EventType == ES_SEASONING_DETECTED)   // T06 (switch flip)
+      else if (ThisEvent.EventType == ES_SEASONING_DETECTED)
+      {
+        if (SeasonCount < UINT8_MAX)
+        {
+          SeasonCount++;
+        }
+      }
+    }
+    break;
+
+    // Result of the seasoning window shown for SEASON_RESULT_MS, then cheese
+    case SeasoningResult:
+    {
+      if (StepTimeout)   // T06
       {
         EnterCheeseStage();
       }
@@ -546,6 +595,10 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
           LatchEarlyIngredient(CHEESE_LED);
         }
       }
+      else if ((ThisEvent.EventType == ES_HEAT_ZONE_CHANGED) && StageIngredientIn)
+      {
+        ShowEarlyIngredientMessage(); // keep "LET IT COOK" / "CHECK HEAT" live
+      }
     }
     break;
 
@@ -575,6 +628,10 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
         {
           LatchEarlyIngredient(VEGGIES_LED);
         }
+      }
+      else if ((ThisEvent.EventType == ES_HEAT_ZONE_CHANGED) && StageIngredientIn)
+      {
+        ShowEarlyIngredientMessage(); // keep "LET IT COOK" / "CHECK HEAT" live
       }
     }
     break;
@@ -642,7 +699,7 @@ static void SetGameState(GameState_t NewState)
 {
   // Same order as GameState_t
   static const char *const StateName[] = {
-    "init", "welcome", "wait patty", "cooking", "wait season",
+    "init", "welcome", "wait patty", "cooking", "wait season", "season result",
     "wait cheese", "wait veggies", "wait heat off", "wait bun", "result"};
   if (NewState != CurrentState)
   {
@@ -721,7 +778,55 @@ static void LatchEarlyIngredient(GameLED_t WhichLED)
   }
   StageIngredientIn = true;
   SetLED(WhichLED, false);
-  SetMainMessage("NICE! LET IT COOK!");
+  ShowEarlyIngredientMessage();
+}
+
+// Early cheese / veggies message: "LET IT COOK" if the knob is in this
+// stage's OK zone, "CHECK HEAT" if not. Called at insertion and again on
+// every ES_HEAT_ZONE_CHANGED for the rest of the stage (same text = no
+// restart, so repeats are harmless).
+static void ShowEarlyIngredientMessage(void)
+{
+  SetMainMessage(HS_IsInZone() ? MSG_LET_IT_COOK : MSG_CHECK_HEAT);
+}
+
+// T04: cooking done, seasoning window starts. The player must press the
+// seasoning button exactly SeasonTarget times (random 2-5) in
+// SEASONING_TIME_MS; only presses inside the window count.
+static void EnterSeasoningWindow(void)
+{
+  SeasonTarget = (uint8_t)(SEASON_MIN_PRESSES +
+                           (NextGameRandom() %
+                            (SEASON_MAX_PRESSES - SEASON_MIN_PRESSES + 1)));
+  SeasonCount = 0;
+  StartGameTimer(GENERAL_TIMER, SEASONING_TIME_MS);
+  snprintf(PromptMsg, sizeof(PromptMsg), "SEASON %u TIMES",
+           (unsigned)SeasonTarget);
+  SetMainMessage(PromptMsg);
+  SetGameState(AwaitingSeasoning);
+}
+
+// Mix the start-press time (human timing: effectively random to the ms)
+// into the generator; the state carries over between games
+static void SeedGameRandom(void)
+{
+  GameRandState ^= ((uint32_t)ES_Timer_GetTime() << 16) ^ 0x9E3779B9u;
+  if (GameRandState == 0)
+  {
+    GameRandState = 0x6C8E9CF5u; // xorshift must never be 0
+  }
+  (void)NextGameRandom(); // stir
+}
+
+// xorshift32 (Marsaglia)
+static uint32_t NextGameRandom(void)
+{
+  uint32_t x = GameRandState;
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  GameRandState = x;
+  return x;
 }
 
 // T12 actions, also used when the 90 s game time limit hits mid-game.

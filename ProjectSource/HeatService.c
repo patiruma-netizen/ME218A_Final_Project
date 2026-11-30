@@ -26,7 +26,7 @@
    Cooking challenge: like ENABLE with the cooking setpoint, normal rules
    ("hit" phase) until the knob is in the zone for COOK_HIT_SAMPLES samples.
    Then "follow" (free play): ES_HEAT_COOK_HIT to the game, and the target
-   jumps to a random value every 3 s (Setpoint dial shows it) with no
+   jumps to a random value every 2 s (Setpoint dial shows it) with no
    zones, timers, strikes or warnings. The next ENABLE / DISABLE (game T04)
    ends it and the normal rules continue.
    With setpoint 0 the heat must be off: knob above HEAT_OFF_BAND is
@@ -160,10 +160,10 @@
 // the zone for this many samples in a row (3 x 50 ms = 150 ms).
 #define COOK_HIT_SAMPLES         3
 // Phase "follow" (free play): a new random target every this many samples
-// (60 x 50 ms = 3 s), anywhere in COOK_TARGET_MIN..MAX, at least
+// (40 x 50 ms = 2 s), anywhere in COOK_TARGET_MIN..MAX, at least
 // COOK_MIN_JUMP away from the previous one (150 counts ~ 26 deg on the
 // Setpoint dial). MIN keeps the target's OK band clear of "off" (0-30).
-#define COOK_JUMP_SAMPLES       60
+#define COOK_JUMP_SAMPLES       40
 #define COOK_TARGET_MIN        140
 #define COOK_TARGET_MAX        920
 #define COOK_MIN_JUMP          150
@@ -618,7 +618,24 @@ static void SetHeatState(HeatState_t NewState)
   {
     LOG("H %s\r\n", StateName[NewState]);
   }
+  // Tell the game when the knob moves into or out of the OK zone during a
+  // game (it keeps the cheese / veggies "NICE! ..." message up to date).
+  // Not on game end (-> Idle). Hysteresis already filters edge noise.
+  bool WasInZone = (CurrentState == Goldilocks);
+  bool NowInZone = (NewState == Goldilocks);
+  bool InGameState = (NewState == TempTooLow) || (NewState == Goldilocks) ||
+                     (NewState == TempTooHigh);
   CurrentState = NewState;
+  if ((WasInZone != NowInZone) && InGameState)
+  {
+    ES_Event_t ZoneEvent;
+    ZoneEvent.EventType = ES_HEAT_ZONE_CHANGED;
+    ZoneEvent.EventParam = NowInZone ? 1 : 0;
+    if (!PostGameService(ZoneEvent))
+    {
+      DB_printf("HeatService: failed to post ES_HEAT_ZONE_CHANGED\r\n");
+    }
+  }
 }
 
 // Absolute difference of two knob readings
@@ -723,6 +740,21 @@ static void CheckHeatOffConfirmed(void)
 bool HS_IsHeatOff(void)
 {
   return (OffSampleCount >= HEAT_OFF_CONFIRM_SAMPLES);
+}
+
+/****************************************************************************
+ Function
+     HS_IsInZone
+
+ Description
+     True if the heat state is the OK (Goldilocks) zone for the current
+     setpoint, with hysteresis, i.e. exactly what the strike logic uses.
+     False with no game running. Later changes are reported with
+     ES_HEAT_ZONE_CHANGED.
+****************************************************************************/
+bool HS_IsInZone(void)
+{
+  return (CurrentState == Goldilocks);
 }
 
 // Start (or restart) a timer and remember when (see IsTimeoutFor)

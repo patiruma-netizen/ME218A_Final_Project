@@ -295,6 +295,8 @@ typedef enum
                                play with a random target, no strikes */
   ES_HEAT_COOK_HIT,         /* heat -> game: knob reached the cooking zone,
                                free play started */
+  ES_HEAT_ZONE_CHANGED,     /* heat -> game: knob moved into (EventParam 1)
+                               or out of (0) the OK zone during a game */
   ES_HEAT_OFF_CONFIRMED,    /* heat -> game: setpoint is 0 and the knob has
                                read off for HEAT_OFF_CONFIRM_SAMPLES samples
                                (posted once per heat-off phase) */
