@@ -1,7 +1,7 @@
 /****************************************************************************
 
   Header file for the Heat Service
-  (heat-knob monitoring while the patty is cooking)
+  (heat-knob sampling, heat rules during a game, cooking challenge)
   based on the Gen 2 Events and Services Framework
 
  ****************************************************************************/

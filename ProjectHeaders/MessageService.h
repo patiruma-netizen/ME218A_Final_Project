@@ -1,6 +1,6 @@
 /****************************************************************************
 
-  Header file for the Message Service (Lab 3 Part 4.3)
+  Header file for the Message Service (what the display shows, scrolling)
   based on the Gen 2 Events and Services Framework
 
  ****************************************************************************/

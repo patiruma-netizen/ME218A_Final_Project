@@ -1150,9 +1150,10 @@ static void SetAllLEDsOff(void)
   }
 }
 
-// The buzzer is OC5 -> RB13 -> Q5 gate -> BZ1, on its own timer (Timer3).
-// HW_InitAll() already sets the tone frequency (BUZZER_FREQ_HZ) and starts
-// the channel at 0% duty (silent), so on/off is just a duty-cycle change.
+// The buzzer is OC5 -> RB13 -> U1 (74ACT244) -> BZ1, an active piezo buzzer
+// (it makes its own tone), on its own timer (Timer3). HW_InitAll() sets the
+// PWM frequency (BUZZER_FREQ_HZ) and starts the channel at 0% duty (silent),
+// so on/off is just a duty-cycle change.
 // Buzzer state, only for the trace (log changes, not every BuzzerOff call)
 static bool BuzzerIsOn = false;
 
@@ -1163,9 +1164,9 @@ static void BuzzerOn(void)
     BuzzerIsOn = true;
     LOG("BZ 1\r\n");
   }
-  // 50% duty gives the strongest square wave. To change the pitch instead,
-  // call PWMSetup_SetFreqOnTimer(NewFreqHz, _Timer3_) first (Timer3 only
-  // drives the buzzer, so this does not affect the servos on Timer2).
+  // BZ1 is an active buzzer: the PWM only switches its supply on and off
+  // (BUZZER_DUTY_ON of the time); the pitch is set by the buzzer itself.
+  // Timer3 only drives the buzzer, so the servos on Timer2 are unaffected.
   if (!PWMOperate_SetDutyOnChannel(BUZZER_DUTY_ON, BUZZER_CHANNEL))
   {
     DB_printf("BuzzerOn: illegal PWM channel or duty\r\n");
@@ -1179,7 +1180,7 @@ static void BuzzerOff(void)
     BuzzerIsOn = false;
     LOG("BZ 0\r\n");
   }
-  // 0% duty holds RB13 low, which keeps Q5 off (buzzer silent)
+  // 0% duty holds RB13 low, so BZ1 gets no drive (buzzer silent)
   if (!PWMOperate_SetDutyOnChannel(0, BUZZER_CHANNEL))
   {
     DB_printf("BuzzerOff: illegal PWM channel\r\n");

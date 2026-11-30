@@ -30,7 +30,7 @@
 #define TEMP_SERVO_CHANNEL        2 // OC2 -> RB11 -> M2 Temperature_Servo
 #define TEMP_ZONE_SERVO_CHANNEL   3 // OC3 -> RB10 -> M3 Temperature_Zone_Servo
 #define DISPENSE_SERVO_CHANNEL    4 // OC4 -> RA2  -> M4 Dispense_Servo
-#define BUZZER_CHANNEL            5 // OC5 -> RB13 -> Q5 -> BZ1 buzzer
+#define BUZZER_CHANNEL            5 // OC5 -> RB13 -> U1 -> BZ1 active piezo buzzer
 
 /*--------------------------- Digital input reads -------------------------*/
 // Raw pin levels (0/1) for the event checkers. Pins are configured as

@@ -53,3 +53,6 @@ desktop.ini
 
 # ---- Logs ----
 *.log
+
+# ---- Local report/website build (not for GitHub) ----
+Report_v1/

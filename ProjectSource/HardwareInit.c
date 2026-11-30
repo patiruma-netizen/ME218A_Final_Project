@@ -30,12 +30,12 @@
                   UART_DEBUG_MODE 0: Out, Patty_LED           InitDigitalPins
  16   RB7    *    UART_DEBUG_MODE 1: U1TX (terminal)          Terminal_HWInit
                   UART_DEBUG_MODE 0: Out, Cheese_LED          InitDigitalPins
- 17   RB8    Out  D9 Bun_LED via R35                         InitDigitalPins
- 18   RB9    Out  D8 Veggies_LED via R34                     InitDigitalPins
+ 17   RB8    Out  D9 Bun_LED via R35 (330 ohm)               InitDigitalPins
+ 18   RB9    Out  D8 Veggies_LED via R34 (330 ohm)           InitDigitalPins
  21   RB10   Out  OC3 -> U1 I5/O5 -> M3 Temperature_Zone_Servo InitPWM
  22   RB11   Out  OC2 -> U1 I4/O4 -> M2 Temperature_Servo    InitPWM
- 23   RB12   In   AN12, RV1 Heat_Potentiometer wiper (C6)    InitADC
- 24   RB13   Out  OC5 -> U1 I6/O6 -> Q5 gate -> BZ1 buzzer   InitPWM
+ 23   RB12   In   AN12, RV1 Heat_Potentiometer wiper         InitADC
+ 24   RB13   Out  OC5 -> U1 I6/O6 -> BZ1 active piezo buzzer InitPWM
  25   RB14   Out  SPI1 SCK1 -> U1 I2/O2 -> screen CK          InitSPI1
  26   RB15   Out  OC1 -> U1 I3/O3 -> M1 Timer_Servo          InitPWM
  ---------------------------------------------------------------------------
@@ -70,7 +70,7 @@
 
 // ---- PWM timer assignments / frequencies ----
 // Servos share Timer2 at the standard 50 Hz (20 ms) servo frame rate.
-// The buzzer gets Timer3 so its tone frequency can be set independently.
+// The buzzer gets Timer3 so its PWM frequency is independent of the servos.
 #define SERVO_TIMER        _Timer2_
 #define SERVO_FREQ_HZ      50
 #define BUZZER_TIMER       _Timer3_
@@ -290,7 +290,7 @@ static void InitSPI1(void)
  Description
    Configures all five OC channels for PWM:
      Timer2 @ 50 Hz  -> OC1-OC4, the four servos (signals pass through U1)
-     Timer3 @ BUZZER_FREQ_HZ -> OC5, the buzzer (U1 -> Q5 gate -> BZ1)
+     Timer3 @ BUZZER_FREQ_HZ -> OC5, the buzzer (U1 -> BZ1 active piezo)
    Every channel starts at 0 duty (no pulses): servos are limp/unpowered
    and the buzzer is silent until a service commands them.
 
@@ -322,8 +322,8 @@ static void InitPWM(void)
   LATAbits.LATA2    = 0;
   TRISAbits.TRISA2  = 0;
 
-  // RB13 (pin 24): OC5 -> U1 I6/O6 -> Q5 gate -> BZ1 buzzer
-  // AN11, so clear analog. Idling low keeps Q5 off (buzzer silent).
+  // RB13 (pin 24): OC5 -> U1 I6/O6 -> BZ1 active piezo buzzer
+  // AN11, so clear analog. Idling low keeps BZ1 off (buzzer silent).
   LATBbits.LATB13   = 0;
   ANSELBbits.ANSB13 = 0;
   TRISBbits.TRISB13 = 0;
@@ -340,7 +340,7 @@ static void InitPWM(void)
   {
     HaltOnSetupError("PWMSetup_SetFreqOnTimer failed (servo timer)");
   }
-  // Timer3: buzzer tone frequency
+  // Timer3: buzzer PWM frequency
   if (!PWMSetup_SetFreqOnTimer(BUZZER_FREQ_HZ, BUZZER_TIMER))
   {
     HaltOnSetupError("PWMSetup_SetFreqOnTimer failed (buzzer timer)");
@@ -397,7 +397,7 @@ static void InitPWM(void)
 
  Description
    Configures RB12/AN12 (pin 23) as the analog input for the RV1
-   Heat_Potentiometer wiper (C6 to GND filters the wiper), then starts the
+   Heat_Potentiometer wiper, then starts the
    ADC auto-scanning it.
    - Pin: ANSEL = 1 (analog) and TRIS = 1 (input). Both are reset defaults,
      but PIC32_AD_Lib does not touch them, so they are set explicitly here.

@@ -1,6 +1,6 @@
 /****************************************************************************
 
-  Header file for the LED Service (Lab 3 Part 4.2)
+  Header file for the LED Service (MAX7219 dot-matrix display writer)
   based on the Gen 2 Events and Services Framework
 
  ****************************************************************************/
