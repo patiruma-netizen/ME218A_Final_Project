@@ -4,12 +4,12 @@
 
  Description
    Top-level game flow for the Krabby Patty game, implemented as a flat state
-   machine that follows Documentation/general_state_diagram_v1.drawio.pdf
-   (transitions T00-T13):
+   machine that follows Documentation/state_diagrams_v2.html, Game tab
+   (transitions G00-G29; the "// Gxx" tags in the code match it):
 
      Welcome -> Waiting for Patty -> Cooking -> Awaiting Seasoning
-             -> Awaiting Cheese -> Awaiting Veggies -> Awaiting Buns
-             -> Result -> Welcome
+             -> Seasoning Result -> Awaiting Cheese -> Awaiting Veggies
+             -> Awaiting Heat Off -> Awaiting Buns -> Result -> Welcome
 
    Each ingredient step runs a timer. If the timer runs out before the
    ingredient is detected, the player gets a strike, the buzzer pulses,
@@ -42,7 +42,7 @@
    OVERALL_GAME_TIMER     - overall game clock. A single framework timer
                             tops out at 65.5 s (16-bit count), so this is a
                             repeating OVERALL_TICK_MS tick that adds up
-                            GameElapsedMs. Starts on T01, keeps running
+                            GameElapsedMs. Starts on G02, keeps running
                             through Result, and is stopped and zeroed every
                             time the game enters Welcome (inactive there).
                             - GAME_TIME_LIMIT_MS (90 s): a game still in
@@ -67,16 +67,16 @@
    confused. No extra timers are needed.
 
  ---------------------------------------------------------------------------
- STILL TO IMPLEMENT OUTSIDE THIS MODULE
+ RELATED MODULES
  ---------------------------------------------------------------------------
-   EventCheckers.c - event checkers that post to this service
-   (then add them to EVENT_CHECK_LIST in ES_Configure.h):
-     - Check4StartButton -> ES_START_PRESS
-     - Check4Patty       -> ES_PATTY_DETECTED    (break beam)
-     - Check4Seasoning   -> ES_SEASONING_DETECTED (switch flip)
-     - Check4Cheese      -> ES_CHEESE_DETECTED
-     - Check4Veggies     -> ES_VEGGIES_DETECTED
-     - Check4Bun         -> ES_BUN_DETECTED
+   EventCheckers.c - posts the player inputs to this service (listed in
+   EVENT_CHECK_LIST in ES_Configure.h):
+     - Check4StartButton     -> ES_START_PRESS
+     - Check4PattyToken      -> ES_PATTY_DETECTED     (IR sensor)
+     - Check4SeasoningSwitch -> ES_SEASONING_DETECTED (push button press)
+     - Check4CheeseToken     -> ES_CHEESE_DETECTED    (IR sensor)
+     - Check4VeggiesToken    -> ES_VEGGIES_DETECTED   (IR sensor)
+     - Check4BunToken        -> ES_BUN_DETECTED       (IR sensor)
 
    Servos - this service posts the Timer_Servo angle (game clock) and
      ES_DISPENSE_TREAT (Result) to ServoService.c, which owns all servos.
@@ -243,7 +243,7 @@ static void ClearTokenGrace(void);
 static void ExpireTokenGrace(void);
 static void ShowGameWarning(const char *pMessage);
 
-// Hardware / other-service helpers (skeletons, see TODOs)
+// Hardware / other-service helpers
 static void SetGameState(GameState_t NewState);
 static void SetLED(GameLED_t WhichLED, bool On);
 static void SetAllLEDsOff(void);
@@ -298,7 +298,7 @@ static uint32_t GameRandState = 0x6C8E9CF5u;
 // ES_Timer_GetTime() value when each timer was last started (see
 // StartGameTimer / IsTimeoutFor)
 static uint16_t TimerStartTime[NUM_ES_TIMERS];
-// Overall game clock: time since T01, and whether the tick is running.
+// Overall game clock: time since G02, and whether the tick is running.
 // The flag (not just the stale-timeout check) is needed because a tick
 // started up to a second ago can still be queued when the clock stops.
 static uint32_t GameElapsedMs = 0;
@@ -348,7 +348,7 @@ bool PostGameService(ES_Event_t ThisEvent)
     RunGameService
 
  Description
-   Implements the general game state machine (T00-T13).
+   Implements the general game state machine (G00-G29).
 ****************************************************************************/
 ES_Event_t RunGameService(ES_Event_t ThisEvent)
 {
@@ -365,14 +365,14 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
   }
 
   // The buzzer pulse ends the same way in every state, so handle it first
-  if (IsTimeoutFor(ThisEvent, BUZZER_ACTUATION_TIMER))
+  if (IsTimeoutFor(ThisEvent, BUZZER_ACTUATION_TIMER))   // G28
   {
     BuzzerOff();
     return ReturnEvent;
   }
 
   // 20 s with no user interaction during a game -> reset to Welcome
-  if (IsTimeoutFor(ThisEvent, INACTIVITY_TIMER))
+  if (IsTimeoutFor(ThisEvent, INACTIVITY_TIMER))   // G24
   {
     if (IsGameInProgress())
     {
@@ -383,7 +383,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
   }
 
   // Overall game clock tick (servo, 90 s limit), the same in every state
-  if (IsTimeoutFor(ThisEvent, OVERALL_GAME_TIMER))
+  if (IsTimeoutFor(ThisEvent, OVERALL_GAME_TIMER))   // G29
   {
     HandleOverallGameTick();
     return ReturnEvent;
@@ -392,7 +392,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
   // Any user interaction during a game restarts the inactivity window,
   // even if it is not the ingredient the current state is waiting for.
   // The event still falls through to the state machine below.
-  if (IsGameInProgress() && IsUserInteraction(ThisEvent.EventType))
+  if (IsGameInProgress() && IsUserInteraction(ThisEvent.EventType))   // G27
   {
     StartGameTimer(INACTIVITY_TIMER, INACTIVITY_TIME_MS);
   }
@@ -400,7 +400,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
   // A strike posted by another service (e.g. the heat service) counts
   // during any active step of the game. It is not user interaction, so it
   // does not restart the inactivity timer.
-  if ((ThisEvent.EventType == ES_INCREMENT_STRIKE) && IsGameInProgress())
+  if ((ThisEvent.EventType == ES_INCREMENT_STRIKE) && IsGameInProgress())   // G25
   {
     AddStrike();
     return ReturnEvent;
@@ -411,7 +411,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
   // token at all). Exception: the sensor whose token was just accepted
   // (grace period). The expected token falls through to the state machine
   // (repeats of it are ignored there).
-  if (IsGameInProgress() && IsTokenEvent(ThisEvent.EventType))
+  if (IsGameInProgress() && IsTokenEvent(ThisEvent.EventType))   // G26
   {
     if (ThisEvent.EventType == ExpectedTokenEvent(CurrentState))
     {
@@ -443,7 +443,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
   {
     case InitPState:
     {
-      if (ThisEvent.EventType == ES_INIT)   // T00
+      if (ThisEvent.EventType == ES_INIT)   // G00
       {
         // GPIO, SPI, and display init already happen in main()
         // (HW_InitAll + DM_TakeInitDisplayStep) before the framework starts.
@@ -458,14 +458,14 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
 
     case WelcomeState:
     {
-      if ((ThisEvent.EventType == ES_START_PRESS) && !HS_IsHeatOff())
+      if ((ThisEvent.EventType == ES_START_PRESS) && !HS_IsHeatOff())   // G01
       {
         // Heat must be off before a game can start: warn, stay in Welcome
         // (no strike, no buzzer: no game is running)
         LOG("G start blocked, heat on\r\n");
         ShowGameWarning(MSG_TURN_OFF_HEAT);
       }
-      else if (ThisEvent.EventType == ES_START_PRESS)   // T01
+      else if (ThisEvent.EventType == ES_START_PRESS)   // G02
       {
         MS_ClearGameOverride(); // drop a "TURN OFF HEAT!" from a blocked start
         SeedGameRandom();       // start-press time: different every game
@@ -482,13 +482,13 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
 
     case WaitingForPatty:
     {
-      if (StepTimeout)   // T02
+      if (StepTimeout)   // G03
       {
         StartGameTimer(GENERAL_TIMER, PATTY_TIME_MS);
         AddStrike(); // Note this also takes care of the buzzer action
         ShowGameWarning(MSG_TOO_SLOW);
       }
-      else if (ThisEvent.EventType == ES_PATTY_DETECTED)   // T03
+      else if (ThisEvent.EventType == ES_PATTY_DETECTED)   // G04
       {
         ES_Timer_StopTimer(GENERAL_TIMER);
         SetLED(PATTY_LED, false);
@@ -506,7 +506,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
     // tells us when the knob reached the zone (ES_HEAT_COOK_HIT).
     case Cooking:
     {
-      if (StepTimeout)   // T04
+      if (StepTimeout)   // G06
       {
         ES_Timer_StopTimer(GENERAL_TIMER);
         // Back to the fixed cooking setpoint with normal heat rules for
@@ -514,7 +514,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
         PostHeatSetpoint(HEAT_SETPOINT_COOKING);
         EnterSeasoningWindow();
       }
-      else if (ThisEvent.EventType == ES_HEAT_COOK_HIT)
+      else if (ThisEvent.EventType == ES_HEAT_COOK_HIT)   // G05
       {
         SetMainMessage(MSG_FOLLOW_DIAL);
       }
@@ -525,7 +525,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
     // SeasonTarget times (2-5, random); presses are only counted here.
     case AwaitingSeasoning:
     {
-      if (StepTimeout)   // T05: window over, judge the count
+      if (StepTimeout)   // G08: window over, judge the count
       {
         const char *pResult;
         if (SeasonCount == SeasonTarget)
@@ -543,7 +543,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
         StartGameTimer(GENERAL_TIMER, SEASON_RESULT_MS);
         SetGameState(SeasoningResult);
       }
-      else if (ThisEvent.EventType == ES_SEASONING_DETECTED)
+      else if (ThisEvent.EventType == ES_SEASONING_DETECTED)   // G07
       {
         if (SeasonCount < UINT8_MAX)
         {
@@ -556,7 +556,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
     // Result of the seasoning window shown for SEASON_RESULT_MS, then cheese
     case SeasoningResult:
     {
-      if (StepTimeout)   // T06
+      if (StepTimeout)   // G09
       {
         EnterCheeseStage();
       }
@@ -572,11 +572,11 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
     {
       if (StepTimeout)
       {
-        if (StageIngredientIn)   // T08: held the full time, move on
+        if (StageIngredientIn)   // G13: held the full time, move on
         {
           EnterVeggiesStage();
         }
-        else   // T07: no cheese yet
+        else   // G10: no cheese yet
         {
           StartGameTimer(GENERAL_TIMER, CHEESE_TIME_MS);
           AddStrike();
@@ -586,16 +586,16 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       }
       else if (ThisEvent.EventType == ES_CHEESE_DETECTED)
       {
-        if (StageTimerDone)   // T08: late, already waited the full time
+        if (StageTimerDone)   // G13: late, already waited the full time
         {
           EnterVeggiesStage();
         }
         else
         {
-          LatchEarlyIngredient(CHEESE_LED);
+          LatchEarlyIngredient(CHEESE_LED); // G11: early, latch it
         }
       }
-      else if ((ThisEvent.EventType == ES_HEAT_ZONE_CHANGED) && StageIngredientIn)
+      else if ((ThisEvent.EventType == ES_HEAT_ZONE_CHANGED) && StageIngredientIn)   // G12
       {
         ShowEarlyIngredientMessage(); // keep "LET IT COOK" / "CHECK HEAT" live
       }
@@ -606,11 +606,11 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
     {
       if (StepTimeout)
       {
-        if (StageIngredientIn)   // T10: held the full time, move on
+        if (StageIngredientIn)   // G17: held the full time, move on
         {
           EnterHeatOffStage();
         }
-        else   // T09: no veggies yet
+        else   // G14: no veggies yet
         {
           StartGameTimer(GENERAL_TIMER, VEGGIES_TIME_MS);
           AddStrike();
@@ -620,16 +620,16 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
       }
       else if (ThisEvent.EventType == ES_VEGGIES_DETECTED)
       {
-        if (StageTimerDone)   // T10: late, already waited the full time
+        if (StageTimerDone)   // G17: late, already waited the full time
         {
           EnterHeatOffStage();
         }
         else
         {
-          LatchEarlyIngredient(VEGGIES_LED);
+          LatchEarlyIngredient(VEGGIES_LED); // G15: early, latch it
         }
       }
-      else if ((ThisEvent.EventType == ES_HEAT_ZONE_CHANGED) && StageIngredientIn)
+      else if ((ThisEvent.EventType == ES_HEAT_ZONE_CHANGED) && StageIngredientIn)   // G16
       {
         ShowEarlyIngredientMessage(); // keep "LET IT COOK" / "CHECK HEAT" live
       }
@@ -642,7 +642,7 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
     // off this happens right away.
     case AwaitingHeatOff:
     {
-      if (ThisEvent.EventType == ES_HEAT_OFF_CONFIRMED)   // T14
+      if (ThisEvent.EventType == ES_HEAT_OFF_CONFIRMED)   // G18
       {
         EnterBunsStage();
       }
@@ -651,13 +651,13 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
 
     case AwaitingBuns:
     {
-      if (StepTimeout)   // T11
+      if (StepTimeout)   // G19
       {
         StartGameTimer(GENERAL_TIMER, BUNS_TIME_MS);
         AddStrike();
         ShowGameWarning(MSG_TOO_SLOW);
       }
-      else if (ThisEvent.EventType == ES_BUN_DETECTED)   // T12
+      else if (ThisEvent.EventType == ES_BUN_DETECTED)   // G20
       {
         EnterResultState();
       }
@@ -666,13 +666,13 @@ ES_Event_t RunGameService(ES_Event_t ThisEvent)
 
     case Result:
     {
-      if (IsTimeoutFor(ThisEvent, DISPENSE_DELAY_TIMER))
+      if (IsTimeoutFor(ThisEvent, DISPENSE_DELAY_TIMER))   // G21
       {
         // DISPENSE_DELAY_MS into Result: drop the treat. The score message
         // stays up for the rest of Result.
         DispenseTreat();
       }
-      else if (StepTimeout)   // T13
+      else if (StepTimeout)   // G22
       {
         ClearAllTimers();
         StrikeCount = 0;
@@ -708,8 +708,8 @@ static void SetGameState(GameState_t NewState)
   CurrentState = NewState;
 }
 
-// Welcome state entry action. Every path back to Welcome (T00, T13,
-// inactivity reset) comes through here, so the overall game clock is
+// Welcome state entry action. Every path back to Welcome (G00, G22,
+// G24 inactivity reset) comes through here, so the overall game clock is
 // stopped and zeroed here.
 static void EnterWelcomeState(void)
 {
@@ -718,7 +718,7 @@ static void EnterWelcomeState(void)
   SetGameState(WelcomeState);
 }
 
-// T06: seasoning done, cheese stage starts (heat setpoint for cheese)
+// G09: seasoning done, cheese stage starts (heat setpoint for cheese)
 static void EnterCheeseStage(void)
 {
   ES_Timer_StopTimer(GENERAL_TIMER);
@@ -731,7 +731,7 @@ static void EnterCheeseStage(void)
   SetGameState(AwaitingCheese);
 }
 
-// T08: cheese stage done, veggies stage starts (heat setpoint for veggies)
+// G13: cheese stage done, veggies stage starts (heat setpoint for veggies)
 static void EnterVeggiesStage(void)
 {
   ES_Timer_StopTimer(GENERAL_TIMER);
@@ -745,7 +745,7 @@ static void EnterVeggiesStage(void)
   SetGameState(AwaitingVeggies);
 }
 
-// T10: veggies stage done. Setpoint 0 (heat off from here on); the buns
+// G17: veggies stage done. Setpoint 0 (heat off from here on); the buns
 // step waits until the heat service confirms the knob is off.
 static void EnterHeatOffStage(void)
 {
@@ -756,7 +756,7 @@ static void EnterHeatOffStage(void)
   SetGameState(AwaitingHeatOff);
 }
 
-// T14: heat confirmed off, buns stage starts
+// G18: heat confirmed off, buns stage starts
 static void EnterBunsStage(void)
 {
   ES_Timer_StopTimer(GENERAL_TIMER); // not running; stop is harmless
@@ -790,7 +790,7 @@ static void ShowEarlyIngredientMessage(void)
   SetMainMessage(HS_IsInZone() ? MSG_LET_IT_COOK : MSG_CHECK_HEAT);
 }
 
-// T04: cooking done, seasoning window starts. The player must press the
+// G06: cooking done, seasoning window starts. The player must press the
 // seasoning button exactly SeasonTarget times (random 2-5) in
 // SEASONING_TIME_MS; only presses inside the window count.
 static void EnterSeasoningWindow(void)
@@ -829,9 +829,9 @@ static uint32_t NextGameRandom(void)
   return x;
 }
 
-// T12 actions, also used when the 90 s game time limit hits mid-game.
+// G20 actions, also used for G23 (90 s game time limit hits mid-game).
 // Turning everything off covers the time-limit case, where any step's
-// LED (and heat detection, Cooking..Veggies) may still be on; for T12
+// LED (and heat detection, Cooking..Veggies) may still be on; for G20
 // those are already off and repeating them is harmless.
 // The overall game clock keeps running through Result.
 static void EnterResultState(void)
@@ -866,7 +866,7 @@ static void EnterResultState(void)
   SetGameState(Result);
 }
 
-// T01: start the overall game clock from 0 (servo at 0 deg)
+// G02: start the overall game clock from 0 (servo at 0 deg)
 static void StartOverallGameTimer(void)
 {
   GameElapsedMs = 0;
@@ -910,9 +910,9 @@ static void HandleOverallGameTick(void)
   SetGameProgressServo(GameElapsedMs);
 
   // Time limit: end the game wherever it is. Result then runs its usual
-  // 20 s (T13). Checked after the full-scale stop above, so it still fires
+  // 20 s (G22). Checked after the full-scale stop above, so it still fires
   // when GAME_TIME_LIMIT_MS == OVERALL_GAME_MAX_MS.
-  if ((GameElapsedMs >= GAME_TIME_LIMIT_MS) && IsGameInProgress())
+  if ((GameElapsedMs >= GAME_TIME_LIMIT_MS) && IsGameInProgress())   // G23
   {
     DB_printf("Game time limit reached, going to Result\r\n");
     EnterResultState();
@@ -939,7 +939,7 @@ static void SetGameProgressServo(uint32_t ElapsedMs)
   }
 }
 
-// Result entry: PLACEHOLDER dispense sweep (ServoService)
+// G21, 10 s into Result: dispense sweep in ServoService (placeholder)
 static void DispenseTreat(void)
 {
   ES_Event_t DispenseEvent;
@@ -951,7 +951,7 @@ static void DispenseTreat(void)
   }
 }
 
-// Common strike action for T02, T05, T07, T09, T11 (and heat-service strikes)
+// Common strike action for G03, G08, G10, G14, G19, G26 and heat strikes (G25)
 static void AddStrike(void)
 {
   StrikeCount++;
@@ -1195,7 +1195,7 @@ static void SetMainMessage(const char *pMessage)
   MS_SetMessage(pMessage);
 }
 
-// Stage entry for an ingredient (T01, T06, T08, T10): show the next
+// Stage entry for an ingredient (G02, G09, G13, G18): show the next
 // scramble for it as the main message. Called once per stage, so the same
 // scramble stays up through that stage's timeouts (strike self-transitions).
 static void ShowIngredientPrompt(Ingredient_t Which)
@@ -1211,8 +1211,8 @@ static void ShowIngredientPrompt(Ingredient_t Which)
 }
 
 // Heat setpoint for the stage that is starting, in knob counts
-// (HEAT_SETPOINT_* in HeatService.h): T03 cooking, T06 cheese, T08
-// veggies. 0 at T10 = heat must be off.
+// (HEAT_SETPOINT_* in HeatService.h): G06 cooking, G09 cheese, G13
+// veggies. 0 at G17 = heat must be off. (G04 uses ES_HEAT_COOK_START.)
 static void PostHeatSetpoint(uint16_t Setpoint)
 {
   if (Setpoint > 0)
@@ -1225,7 +1225,7 @@ static void PostHeatSetpoint(uint16_t Setpoint)
   }
 }
 
-// Heat checks for the whole game: true at T01, false on Result / reset.
+// Heat checks for the whole game: true at G02, false on Result / reset.
 // On end the heat service also clears any heat warning on the display.
 static void PostHeatGame(bool Start)
 {

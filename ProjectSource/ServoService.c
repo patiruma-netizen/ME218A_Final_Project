@@ -155,7 +155,7 @@ ES_Event_t RunServoService(ES_Event_t ThisEvent)
     case ES_TIMEOUT:
       // No stale-timeout guard here: the only restart is a second
       // ES_DISPENSE_TREAT inside the 1 s hold, which the game cannot send
-      // (Result lasts 30 s). Worst case the hold ends early.
+      // (Result lasts 20 s). Worst case the hold ends early.
       if ((ThisEvent.EventParam == DISPENSE_SERVO_ACTUATION_TIMER) && Dispensing)
       {
         SetServoAngle(DISPENSE_SERVO_CHANNEL, DISPENSE_REST_ANGLE);

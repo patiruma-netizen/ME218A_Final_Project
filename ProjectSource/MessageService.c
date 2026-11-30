@@ -6,11 +6,15 @@
    1.3.0
 
  Description
-   Display controller for the scrolling message (display_state_diagram_v1).
+   Display controller for the scrolling message. Follows
+   Documentation/state_diagrams_v2.html, Message tab (transitions M00-M15;
+   the "Mxx" tags in the comments match it).
    It is the only module that decides what text is on the display.
 
-   On each MSG_TIMER timeout it posts the next character of the text being
-   shown to the LED Service (LEDService.c) as an ES_CHAR_ARRIVED event.
+   On each MSG_TIMER timeout (M15) it posts the next step of the text
+   being shown to the LED Service (LEDService.c): one column as an
+   ES_COLUMN_ARRIVED event (SMOOTH_SCROLL 1, current), or one character
+   as an ES_CHAR_ARRIVED event (SMOOTH_SCROLL 0).
    After the last character it sends LOOP_GAP_CHARS blanks, then wraps
    back to the start, so repeats are visibly separated.
 
@@ -28,14 +32,13 @@
    The main message is always updated, but only shown in Main message.
 
    Public calls (direct function calls, not events):
-     MS_SetMessage(text)          D01 / D03
-     MS_RequestHeatOverride(text) D02 / D04 (held in Game override)
-     MS_ClearHeatOverride()       D06, and D07 (the Heat Service calls this
-                                  when heat detection is disabled)
-     MS_RequestGameOverride(text) start / restart the game override
-     MS_ClearGameOverride()       end the game override now
-   OVERRIDE_TIMER expiring is D05; GAME_OVERRIDE_TIMER expiring ends the
-   game override (-> held heat warning if any, else the main message).
+     MS_SetMessage(text)          M01 / M04 / M12
+     MS_RequestHeatOverride(text) M02 / M03, M10 (held in Game override)
+     MS_ClearHeatOverride()       M06, M11 (drops a held warning)
+     MS_RequestGameOverride(text) M07 / M08 start, M09 restart
+     MS_ClearGameOverride()       M13 / M14: end the game override now
+   OVERRIDE_TIMER expiring is M05; GAME_OVERRIDE_TIMER expiring ends the
+   game override (M13 -> held heat warning if any, M14 -> main message).
 
    Every change of the text shown clears the display (ES_CLEAR_DISPLAY to
    the LED Service) and starts that text from its first character.
@@ -178,7 +181,7 @@ static uint16_t TimerStartTime[NUM_ES_TIMERS];
      bool, false if error in initialization, true otherwise
 
  Description
-     D00: empty main message, no heat or game message, override timers
+     M00: empty main message, no heat or game message, override timers
      stopped, then posts ES_INIT to this service.
  Notes
      Runs inside ES_Initialize, before any service's Run function, so it
@@ -191,7 +194,7 @@ bool InitMessageService(uint8_t Priority)
 
   MyPriority = Priority;
 
-  // D00 Initialize
+  // M00 Initialize
   CurrentState = MS_MainMessage;
   mainMsg[0] = '\0';
   mainLen = 0;
@@ -243,10 +246,10 @@ bool PostMessageService(ES_Event_t ThisEvent)
 
  Description
      Replaces the main message (copied, truncated to MS_MAX_MSG_LEN).
-     D01 (Main message): if the text changed, the display is cleared and
+     M01 (Main message): if the text changed, the display is cleared and
          the new text starts from its first character. Same text: nothing
          happens, it keeps scrolling where it was.
-     D03 (Heat / Game override): the text is stored, but the override
+     M04 / M12 (Heat / Game override): the text is stored, but the override
          stays on the display. The latest main message is shown when the
          override(s) end.
  Notes
@@ -261,9 +264,9 @@ void MS_SetMessage(const char *pNewMsg)
 
   if (CurrentState == MS_MainMessage)
   {
-    ShowActiveMessage(); // D01
+    ShowActiveMessage(); // M01
   }
-  // else D03: keep the override displayed
+  // else M04 / M12: keep the override displayed
 }
 
 /****************************************************************************
@@ -275,12 +278,12 @@ void MS_SetMessage(const char *pNewMsg)
                     treated as MS_ClearHeatOverride().
 
  Description
-     D02 (Main message): shows the warning instead of the main message and
+     M02 (Main message): shows the warning instead of the main message and
          starts OVERRIDE_TIMER.
-     D04 (Heat override): a new warning replaces the old one and restarts
+     M03 (Heat override): a new warning replaces the old one and restarts
          from its first character. The same warning keeps scrolling where
          it was. Either way OVERRIDE_TIMER restarts.
-     Game override: the warning is stored (held) but not shown, and its
+     M10 (Game override): the warning is stored (held), not shown, and its
          timer does not run. It is shown, for its full duration, when the
          game override ends.
 ****************************************************************************/
@@ -301,12 +304,12 @@ void MS_RequestHeatOverride(const char *pHeatMsg)
     {
       LOG("OVR held %s\r\n", heatMsg);
     }
-    return; // shown when the game override ends
+    return; // M10: shown when the game override ends
   }
 
   if (CurrentState == MS_MainMessage)
   {
-    // D02
+    // M02
     LOG("OVR %s\r\n", heatMsg);
     CurrentState = MS_HeatOverride;
     ShowActiveMessage();
@@ -314,12 +317,12 @@ void MS_RequestHeatOverride(const char *pHeatMsg)
   else if (Changed)
   {
     LOG("OVR %s\r\n", heatMsg);
-    // D04, different warning: show it from the start
+    // M03, different warning: show it from the start
     ShowActiveMessage();
   }
-  // else D04, same warning: keep scrolling where it was
+  // else M03, same warning: keep scrolling where it was
 
-  // D02 start / D04 restart the override timer
+  // M02 start / M03 restart the override timer
   StartMsgTimer(OVERRIDE_TIMER, OverrideDurationMs(heatLen));
 }
 
@@ -328,8 +331,8 @@ void MS_RequestHeatOverride(const char *pHeatMsg)
      MS_ClearHeatOverride
 
  Description
-     D06 / D07: ends the heat override and shows the latest main message
-     from its start. In Game override it only drops a held heat warning
+     M06: ends the heat override and shows the latest main message
+     from its start. In Game override (M11) it only drops a held heat warning
      (the display does not change). In Main message it is a no-op.
 ****************************************************************************/
 void MS_ClearHeatOverride(void)
@@ -355,10 +358,10 @@ void MS_ClearHeatOverride(void)
                     treated as MS_ClearGameOverride().
 
  Description
-     From Main message or Heat override: shows the warning and starts
+     M07 / M08 (from Main message / Heat override): shows the warning, starts
      GAME_OVERRIDE_TIMER. A heat warning that was showing is held (its
      timer stops) and comes back when the game override ends.
-     In Game override: a new warning replaces the old one from its first
+     M09 (Game override): a new warning replaces the old one from its first
      character; the same warning keeps scrolling where it was. Either way
      GAME_OVERRIDE_TIMER restarts.
 ****************************************************************************/
@@ -398,8 +401,8 @@ void MS_RequestGameOverride(const char *pGameMsg)
      MS_ClearGameOverride
 
  Description
-     Ends the game override now (same as its timer expiring). No-op if no
-     game override is showing.
+     M13 / M14: ends the game override now (same as its timer expiring).
+     No-op if no game override is showing.
 ****************************************************************************/
 void MS_ClearGameOverride(void)
 {
@@ -415,12 +418,12 @@ void MS_ClearGameOverride(void)
 
  Description
    ES_INIT: starts the scroll timer.
-   MSG_TIMER timeout: restarts the timer at the current state's scroll
-     rate and posts the next character of the text being shown to the LED
-     Service as an ES_CHAR_ARRIVED event. After the last character it
-     sends LOOP_GAP_CHARS spaces, then wraps to the start.
-   OVERRIDE_TIMER timeout (D05): ends the heat override.
-   GAME_OVERRIDE_TIMER timeout: ends the game override.
+   MSG_TIMER timeout (M15): restarts the timer at the current state's scroll
+     rate and posts the next column (ES_COLUMN_ARRIVED, SMOOTH_SCROLL 1)
+     or character (ES_CHAR_ARRIVED, SMOOTH_SCROLL 0) to the LED Service.
+     After the last character it sends LOOP_GAP_CHARS spaces, then wraps.
+   OVERRIDE_TIMER timeout (M05): ends the heat override.
+   GAME_OVERRIDE_TIMER timeout (M13 / M14): ends the game override.
    All other events are ignored.
  Notes
    Does not touch the message on ES_INIT: the game service (higher
@@ -450,7 +453,7 @@ ES_Event_t RunMessageService(ES_Event_t ThisEvent)
     {
       if (ThisEvent.EventParam == OVERRIDE_TIMER)
       {
-        // D05 Override timer expires (only runs while the heat warning shows)
+        // M05 Override timer expires (only runs while the heat warning shows)
         if (CurrentState == MS_HeatOverride)
         {
           EndHeatOverride();
@@ -458,7 +461,7 @@ ES_Event_t RunMessageService(ES_Event_t ThisEvent)
         break;
       }
 
-      if (ThisEvent.EventParam == GAME_OVERRIDE_TIMER)
+      if (ThisEvent.EventParam == GAME_OVERRIDE_TIMER)   // M13 / M14
       {
         if (CurrentState == MS_GameOverride)
         {
@@ -472,7 +475,7 @@ ES_Event_t RunMessageService(ES_Event_t ThisEvent)
         break; // not one of ours
       }
 
-      StartMsgTimer(MSG_TIMER, ActiveScrollPeriod()); // restart the timer
+      StartMsgTimer(MSG_TIMER, ActiveScrollPeriod()); // M15: restart the timer
 
       const char *pText;
       size_t TextLen;
@@ -583,7 +586,7 @@ static void ShowActiveMessage(void)
   StartMsgTimer(MSG_TIMER, ActiveScrollPeriod());
 }
 
-// D05 / D06 / D07: stop the override timer, clear heatMessage, show the
+// M05 / M06: stop the override timer, clear heatMessage, show the
 // latest main message
 static void EndHeatOverride(void)
 {
@@ -595,8 +598,8 @@ static void EndHeatOverride(void)
   ShowActiveMessage();
 }
 
-// Game override over: show the held heat warning (full duration) if there
-// is one, otherwise the latest main message
+// Game override over: M13 shows the held heat warning (full duration)
+// if there is one, otherwise M14 shows the latest main message
 static void EndGameOverride(void)
 {
   LOG("GOV off\r\n");

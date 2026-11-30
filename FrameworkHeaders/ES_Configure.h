@@ -279,17 +279,17 @@ typedef enum
 
   /* Game <-> heat service */
   ES_INCREMENT_STRIKE,      /* heat service -> game: add a strike */
-  ES_HEAT_GAME_START,       /* game -> heat: game started (T01), heat checks
+  ES_HEAT_GAME_START,       /* game -> heat: game started (G02), heat checks
                                run with setpoint 0 ("heat must be off") */
   ES_HEAT_GAME_END,         /* game -> heat: Result or reset, heat checks stop
                                (heat service clears the display override) */
-  ES_HEAT_DETECTION_ENABLE, /* game -> heat: cooking window starts (T03),
-                               setpoint becomes the cooking setpoint */
-  ES_HEAT_DETECTION_DISABLE, /* game -> heat: cooking window ends (T10),
+  ES_HEAT_DETECTION_ENABLE, /* game -> heat: stage setpoint (G06 / G09 / G13),
+                               EventParam = that stage's setpoint */
+  ES_HEAT_DETECTION_DISABLE, /* game -> heat: heat must be off (G17),
                                setpoint back to 0 */
   ES_HEAT_KNOB_MOVED,       /* heat -> game: player turned the knob (user
                                interaction; EventParam = knob counts) */
-  ES_HEAT_COOK_START,       /* game -> heat: cooking starts (T03); like
+  ES_HEAT_COOK_START,       /* game -> heat: cooking starts (G04); like
                                ENABLE (EventParam = setpoint) but runs the
                                cooking challenge: hit the zone, then free
                                play with a random target, no strikes */

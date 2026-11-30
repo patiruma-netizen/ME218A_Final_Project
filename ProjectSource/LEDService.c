@@ -8,7 +8,8 @@
  Description
    LED Service for Lab 3 Part 4. Drives the 4-module MAX7219 dot-matrix
    display as a scrolling character display, using a 2-state machine
-   (Idle / Updating) tracked by the UpdatingDisplay flag:
+   (Idle / Updating) tracked by the UpdatingDisplay flag. Drawn in
+   Documentation/state_diagrams_v2.html, LED tab (L00-L07):
 
    Idle:
      ES_CHAR_ARRIVED -> scroll the buffer FONT_CHAR_WIDTH (6) columns left
@@ -27,9 +28,10 @@
                         ES_DISPLAY_DONE to self
      ES_DISPLAY_DONE -> go to Idle and recall any deferred events
      ES_CHAR_ARRIVED,
-     ES_CLEAR_DISPLAY -> defer the event until the update is done. Deferred
-                        events are recalled in the order they arrived, so a
-                        clear still wipes every character sent before it.
+     ES_COLUMN_ARRIVED,
+     ES_CLEAR_DISPLAY -> defer the event until the update is done. Recall
+                        re-posts them with ES_PostToServiceLIFO, so if two
+                        or more are waiting they run newest first.
 
  Notes
    The display is updated one row per event (non-blocking) so that the

@@ -14,7 +14,7 @@
      ----------------------- ---------- ---------------------- -------------
      Check4StartButton       RA3 (10)   ES_START_PRESS         press
      Check4PattyToken        RB4 (11)   ES_PATTY_DETECTED      token arrives
-     Check4SeasoningSwitch   RB5 (14)   ES_SEASONING_DETECTED  flip (see below)
+     Check4SeasoningSwitch   RB5 (14)   ES_SEASONING_DETECTED  press
      Check4CheeseToken       RB3 (7)    ES_CHEESE_DETECTED     token arrives
      Check4VeggiesToken      RB2 (6)    ES_VEGGIES_DETECTED    token arrives
      Check4BunToken          RA4 (12)   ES_BUN_DETECTED        token arrives
@@ -83,7 +83,7 @@
 /*----------------------------- Module Defines ----------------------------*/
 // Pin level that means "active"
 #define START_ACTIVE_LEVEL      0 // active LOW (pull-up, button to GND)
-#define SEASONING_ACTIVE_LEVEL  0 // active LOW (R27 pull-up, switch to GND)
+#define SEASONING_ACTIVE_LEVEL  0 // active LOW (R27 pull-up, button to GND)
 // TODO: confirm. Flying Fish IR obstacle modules (LM393 comparator) pull
 // their output LOW when something is in front of them.
 #define TOKEN_ACTIVE_LEVEL      0
@@ -96,10 +96,10 @@
 // through a slot, measure the pulse and lower this if needed.
 #define TOKEN_STABLE_MS        10
 
-// Seasoning "switch flipped":
+// Seasoning input type:
 // 1 = toggle switch: every change of position counts as a flip
 // 0 = push button / momentary: only the press (move to active) counts
-// SW2 is a toggle switch (confirmed), so 1.
+// SW2 is a push button (confirmed), so 0.
 #define SEASONING_ANY_FLIP      0
 
 /*------------------------------ Module Types -----------------------------*/
@@ -190,9 +190,9 @@ bool Check4BunToken(void)
  Returns
    bool: true if ES_SEASONING_DETECTED was posted
  Description
-   Seasoning switch SW2 (RB5). With SEASONING_ANY_FLIP 1 (toggle switch)
-   every debounced change of position is a flip; with 0 only the move to
-   SEASONING_ACTIVE_LEVEL counts (push button).
+   Seasoning push button SW2 (RB5). With SEASONING_ANY_FLIP 0 (current)
+   only the debounced press (move to SEASONING_ACTIVE_LEVEL) counts; with
+   1 every change of level would count (for a toggle switch).
 ****************************************************************************/
 bool Check4SeasoningSwitch(void)
 {
