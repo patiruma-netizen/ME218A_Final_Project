@@ -939,7 +939,7 @@ static void SetGameProgressServo(uint32_t ElapsedMs)
   }
 }
 
-// G21, 10 s into Result: dispense sweep in ServoService (placeholder)
+// G21, 10 s into Result: ServoService runs the dispenser claw (push, return)
 static void DispenseTreat(void)
 {
   ES_Event_t DispenseEvent;

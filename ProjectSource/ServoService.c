@@ -23,7 +23,7 @@
    All servos go to 0 deg at init (positional servos hold their position
    while pulses continue, so no timers are needed except for dispensing).
 
- Dispense (PLACEHOLDER - real mechanism not decided)
+ Dispense (claw pushes one gummy from the chute onto the slide)
    ES_DISPENSE_TREAT: move to DISPENSE_OPEN_ANGLE, start
    DISPENSE_SERVO_ACTUATION_TIMER, and return to DISPENSE_REST_ANGLE when
    it expires. A new request during a sweep restarts the hold.
@@ -33,7 +33,7 @@
      below are a generic 0.5-2.5 ms guess). Swap a servo's two values if
      it sweeps the wrong way.
    - Confirm all four are positional (not continuous-rotation) servos.
-   - Replace the dispense sweep with the real dispense motion.
+   - Re-check DISPENSE_OPEN_ANGLE if the claw or chute is rebuilt.
 ****************************************************************************/
 /*----------------------------- Include Files -----------------------------*/
 // This module
@@ -68,7 +68,7 @@
 #define DISPENSE_SERVO_PW_0DEG     1450
 #define DISPENSE_SERVO_PW_180DEG   6250
 
-// Dispense placeholder
+// Dispenser claw: rest angle, push angle, and how long to hold the push
 #define DISPENSE_REST_ANGLE           0
 #define DISPENSE_OPEN_ANGLE          90
 #define DISPENSE_HOLD_MS           1000
@@ -146,7 +146,7 @@ ES_Event_t RunServoService(ES_Event_t ThisEvent)
       break;
 
     case ES_DISPENSE_TREAT:
-      // PLACEHOLDER: open, hold, close
+      // Claw pushes a gummy out, holds, then returns (on the timeout)
       SetServoAngle(DISPENSE_SERVO_CHANNEL, DISPENSE_OPEN_ANGLE);
       ES_Timer_InitTimer(DISPENSE_SERVO_ACTUATION_TIMER, DISPENSE_HOLD_MS);
       Dispensing = true;
